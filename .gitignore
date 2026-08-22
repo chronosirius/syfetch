@@ -1,0 +1,16 @@
+# Binaries
+syfetch-proxy
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test artifacts and logs
+*.log
+*.out
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

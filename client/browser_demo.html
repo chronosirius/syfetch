@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>syfetch: Blind CORS Proxy (Browser E2EE Architecture)</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      margin: 0; padding: 24px; background: #0f172a; color: #e2e8f0;
+    }
+    .container { max-width: 900px; margin: 0 auto; }
+    h1 { color: #38bdf8; font-size: 24px; }
+    .card {
+      background: #1e293b; border-radius: 8px; padding: 20px; margin-bottom: 20px;
+      border: 1px solid #334155;
+    }
+    code, pre {
+      background: #0f172a; padding: 12px; border-radius: 6px; font-family: monospace;
+      color: #7dd3fc; overflow-x: auto; display: block;
+    }
+    .flow-box {
+      background: #1e1e2e; border-left: 4px solid #38bdf8; padding: 12px 16px; margin: 10px 0;
+    }
+    .badge {
+      display: inline-block; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold;
+      background: #065f46; color: #34d399; margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🛡️ syfetch: Privacy-Preserving Blind CORS Proxy</h1>
+    <p>Zero-Knowledge / End-to-End Encrypted Architecture for Web Browsers & Frontends</p>
+
+    <div class="card">
+      <span class="badge">SECURITY & PRIVACY ADVANTAGE</span>
+      <h3>Why Traditional CORS Proxies are Insecure</h3>
+      <p>
+        Ordinary CORS proxies (like <code>cors-anywhere</code> or <code>corsproxy.io</code>) terminate TLS at the proxy server.
+        The proxy server can see, log, or MITM all sensitive headers (Authorization, Cookies, Session IDs), query parameters, and decrypted response bodies.
+      </p>
+      
+      <span class="badge" style="background:#1e3a8a; color:#93c5fd;">THE ZERO-KNOWLEDGE SOLUTION</span>
+      <h3>How syfetch Works</h3>
+      <p>
+        In <strong>syfetch</strong>, the proxy is a <strong>blind L4 byte relay</strong>:
+      </p>
+      <div class="flow-box">
+        <strong>1. Browser Client</strong> connects to <code>ws://localhost:8080/ws?target=api.example.com:443</code>.<br>
+        <strong>2. Proxy Server</strong> opens a raw TCP socket to <code>api.example.com:443</code> and relays raw binary frames.<br>
+        <strong>3. Browser Client</strong> performs a <strong>client-side TLS Handshake</strong> directly with <code>api.example.com</code> inside the browser (via WebAssembly / Pure-JS TLS / WebCrypto).<br>
+        <strong>4. Proxy Server</strong> only ever sees opaque ciphertext binary frames (<code>0x16 0x03 0x03...</code>) and CANNOT inspect, decrypt, or tamper with the payload.<br>
+        <strong>5. Target Server</strong> validates the TLS session and returns encrypted HTTP response, which is decrypted only inside the browser sandbox.
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Frontend Integration (WebSocket + WASM/JS TLS)</h3>
+      <pre><code>// Browser Example using WebSocket Blind Tunnel
+const proxyWsUrl = "ws://localhost:8080/ws?target=" + encodeURIComponent("api.example.com:443");
+const tunnelSocket = new WebSocket(proxyWsUrl);
+tunnelSocket.binaryType = "arraybuffer";
+
+tunnelSocket.onopen = () => {
+  console.log("Blind L4 Tunnel Established to Proxy!");
+  // The WASM TLS Engine (e.g. rustls-wasm) now runs TLS Handshake over tunnelSocket
+  // rustlsWasmClient.connect(tunnelSocket, "api.example.com");
+};
+
+tunnelSocket.onmessage = (event) => {
+  // Raw TLS binary ciphertext from destination server relayed by proxy
+  const tlsCiphertext = new Uint8Array(event.data);
+  console.log(`Received ${tlsCiphertext.length} bytes of encrypted TLS frames`);
+  // Feed bytes into client-side TLS decryptor
+};</code></pre>
+    </div>
+  </div>
+</body>
+</html>
