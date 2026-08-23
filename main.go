@@ -23,6 +23,9 @@ func main() {
 	allowedPortsFlag := flag.String("allowed-ports", "443,8443,80,8080", "Comma-separated list of allowed upstream ports (empty for any port)")
 	dialTimeoutSec := flag.Int("dial-timeout", 10, "Upstream connection timeout in seconds")
 	idleTimeoutSec := flag.Int("idle-timeout", 60, "Connection idle timeout in seconds")
+	requireConsent := flag.Bool("require-consent", true, "Require connecting applications to display a privacy consent checkmark")
+	consentText := flag.String("consent-text", "I understand that traffic through this blind proxy is encrypted directly on my device and the proxy operator has zero visibility into my credentials or data.", "Consent text for integrating applications to display")
+	privacyDescription := flag.String("privacy-description", "syfetch operates as a blind Layer 4 byte relay. The TLS handshake and encryption are performed directly on your device, ensuring zero visibility into passwords, headers, or request contents.", "Privacy description returned by /privacy")
 
 	flag.Parse()
 
@@ -42,11 +45,22 @@ func main() {
 		AllowedPorts:    allowedPorts,
 	}
 
+	privacyInfo := &proxy.PrivacyInfo{
+		Type:                     "blind-proxy",
+		Description:              *privacyDescription,
+		ZeroKnowledge:            true,
+		LogsRequests:             false,
+		TLSTermination:           "client",
+		RequiresConsentCheckmark: *requireConsent,
+		ConsentCheckmarkText:     *consentText,
+	}
+
 	srv := proxy.NewProxyServer(proxy.Config{
 		Policy:      policy,
 		DialTimeout: time.Duration(*dialTimeoutSec) * time.Second,
 		IdleTimeout: time.Duration(*idleTimeoutSec) * time.Second,
 		Logger:      log.New(os.Stdout, "[syfetch-proxy] ", log.LstdFlags|log.Lmicroseconds),
+		Privacy:     privacyInfo,
 	})
 
 	bindAddr := fmt.Sprintf("%s:%d", *host, *port)

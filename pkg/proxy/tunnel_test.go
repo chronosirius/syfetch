@@ -238,3 +238,41 @@ func (c *wsNetConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr
 func (c *wsNetConn) SetDeadline(t time.Time) error      { return nil }
 func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return nil }
 func (c *wsNetConn) SetWriteDeadline(t time.Time) error { return nil }
+
+func TestPrivacyEndpoint(t *testing.T) {
+	srv := NewProxyServer(Config{
+		Privacy: &PrivacyInfo{
+			Type:                     "blind-proxy",
+			Description:              "Custom privacy description",
+			ZeroKnowledge:            true,
+			LogsRequests:             false,
+			TLSTermination:           "client",
+			RequiresConsentCheckmark: true,
+			ConsentCheckmarkText:     "I accept custom privacy terms.",
+		},
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	res, err := http.Get(ts.URL + "/privacy")
+	if err != nil {
+		t.Fatalf("Failed to GET /privacy: %v", err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("Expected 200 OK, got %d", res.StatusCode)
+	}
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatalf("Failed to read body: %v", err)
+	}
+
+	if !strings.Contains(string(body), "Custom privacy description") {
+		t.Fatalf("Expected body to contain description, got: %s", string(body))
+	}
+	if !strings.Contains(string(body), "requiresConsentCheckmark") {
+		t.Fatalf("Expected body to contain requiresConsentCheckmark, got: %s", string(body))
+	}
+}

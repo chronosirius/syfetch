@@ -1,24 +1,100 @@
 # 🛡️ syfetch: Privacy-Preserving Blind CORS Proxy (Zero-Knowledge / E2EE)
 
-A high-performance, privacy-preserving proxy server designed to **bypass CORS restrictions** while **completely eliminating MITM risk**.
-
-Unlike traditional CORS proxies that decrypt traffic and inspect plaintext headers and bodies, **syfetch** operates as a **blind L4 byte relay**. The client performs the TLS handshake directly with the upstream destination server through the proxy tunnel, ensuring end-to-end encryption (E2EE) where the proxy only sees opaque binary ciphertext.
+A high-performance, privacy-preserving proxy server designed to **bypass browser CORS restrictions** while **strictly preserving zero-knowledge privacy and end-to-end encryption**.
 
 ---
 
-## 🔒 Threat Model: Why Traditional CORS Proxies Fail Privacy
+## 🔒 Plain-English Privacy Guarantee (Non-Technical)
 
-| Feature | Standard CORS Proxy (e.g. cors-anywhere) | **syfetch Blind CORS Proxy** |
+### What is syfetch?
+Web browsers prevent web apps from directly fetching data from external services unless those services enable "CORS" headers. Many school portals, student information systems, and third-party APIs do not include CORS headers.
+
+**syfetch solves this without ever seeing your data.**
+
+### How is your privacy protected?
+Unlike traditional web proxies that read your logins, passwords, and data in plaintext:
+- **Zero Visibility**: syfetch operates as a **blind pipe** (a Layer 4 byte relay).
+- **Direct Encryption**: Your web browser negotiates encryption (TLS/HTTPS) **directly** with the destination server through the tunnel.
+- **No Password Exposure**: The proxy only carries encrypted binary packets (ciphertext). The proxy operator, server host, and network observers **cannot view your password, token, student records, or API contents**.
+- **No Data Logging**: syfetch never inspects, parses, or logs payload contents.
+
+---
+
+## ⚖️ Threat Model: Traditional CORS Proxies vs. syfetch
+
+| Security & Privacy Feature | Standard CORS Proxy (e.g. `cors-anywhere`) | **syfetch Blind CORS Proxy** |
 | :--- | :--- | :--- |
-| **TLS Termination** | Terminated at Proxy Server | **Terminated strictly at Client** |
-| **Proxy Visibility** | Plaintext HTTP Headers, Auth Tokens, API Keys, Cookies, Response Payloads | **Zero visibility** (Opaque binary TLS records only) |
-| **MITM Risk** | High (Malicious/Compromised proxy can read or tamper with requests) | **Impossible** (Cryptographically protected by end-to-end TLS) |
-| **Certificate Verification** | Done by proxy (client trusts proxy) | **Done directly by client** against destination CA |
+| **TLS / HTTPS Termination** | Decrypted at the proxy server | **Encrypted directly on your device** |
+| **Proxy Visibility** | Plaintext passwords, tokens, cookies, & data | **Zero visibility** (opaque binary ciphertext only) |
+| **Man-in-the-Middle (MITM) Risk** | **High** (Proxy operator can read or modify data) | **Cryptographically impossible** |
+| **Certificate Verification** | Done by proxy (client must trust proxy) | **Done directly by client** against destination CA |
 | **CORS Bypassing** | Yes | **Yes** (Permissive CORS headers on tunnel endpoints) |
 
 ---
 
-## 🏗️ Architecture & Protocol Flow
+## 📋 Privacy & Consent Checkmark API (`/privacy`)
+
+Every `syfetch` server provides a `/privacy` endpoint returning structured JSON metadata about its privacy guarantees and whether connecting applications should display a consent checkmark.
+
+### Endpoint: `GET /privacy`
+```json
+{
+  "status": "ok",
+  "name": "syfetch",
+  "version": "1.0.0",
+  "privacy": {
+    "type": "blind-proxy",
+    "description": "syfetch operates as a blind Layer 4 byte relay. The TLS handshake and encryption are performed directly on your device, ensuring zero visibility into passwords, headers, or request contents.",
+    "zeroKnowledge": true,
+    "logsRequests": false,
+    "tlsTermination": "client",
+    "requiresConsentCheckmark": true,
+    "consentCheckmarkText": "I understand that traffic through this blind proxy is encrypted directly on my device and the proxy operator has zero visibility into my credentials or data."
+  }
+}
+```
+
+### Self-Hosters & Custom Deployments
+When self-hosting `syfetch` for private usage, operators can disable the consent checkmark requirement with `-require-consent=false`. Connecting applications (such as GradeCompass) will query `/privacy` and dynamically omit the second checkmark.
+
+---
+
+## 🚀 Quickstart & Server Configuration
+
+### 1. Build and Run
+```bash
+# Build the binary
+go build -o syfetch-proxy main.go
+
+# Start with default settings (port 8080)
+./syfetch-proxy -port 8080
+```
+
+### 2. Command-Line Options
+```text
+  -port int
+        Port for the blind proxy server to listen on (default 8080)
+  -host string
+        Host address to bind to (default "0.0.0.0")
+  -require-consent
+        Require connecting applications to display a privacy consent checkmark (default true)
+  -consent-text string
+        Consent text for integrating applications to display
+  -privacy-description string
+        Privacy description returned by /privacy
+  -allow-private-ips
+        Allow connections to private / loopback IPs (useful for local dev; default false)
+  -allowed-ports string
+        Comma-separated list of allowed upstream ports (default "443,8443,80,8080")
+  -dial-timeout int
+        Upstream connection timeout in seconds (default 10)
+  -idle-timeout int
+        Connection idle timeout in seconds (default 60)
+```
+
+---
+
+## 🏗️ Technical Architecture & Protocol Flow (For Developers)
 
 ```mermaid
 sequenceDiagram
@@ -45,96 +121,39 @@ sequenceDiagram
     Note over Proxy: Proxy only saw encrypted bytes (0x17 0x03 0x03...)
 ```
 
----
-
-## 🚀 Features
-
-- **Zero-Inspection Blind Tunneling**: Implements bidirectional binary streaming over WebSockets (`/ws`), HTTP raw upgraded stream (`/raw`), and standard `CONNECT` tunneling.
-- **Full CORS Permissiveness**: Serves `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: *`, `Access-Control-Allow-Methods: *`, and handles `OPTIONS` preflight instantly.
-- **SSRF Defense Engine**: Validates target hostnames and blocks connections to loopback (`127.0.0.1`, `::1`), private LANs (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and Cloud Metadata endpoints (`169.254.169.254`).
-- **Port Whitelisting**: Restricts proxying to safe web/TLS ports (443, 8443, 80, 8080) by default.
-- **Zero Logging of Data**: Only records connection metrics (bytes transferred, duration, destination host:port) without retaining or inspecting payloads.
+### Protocol Details:
+- **WebSocket Tunnel (`/ws?target=host:port`)**: Full-duplex binary WebSocket stream.
+- **Raw Stream Tunnel (`/raw?target=host:port`)**: Upgraded HTTP bidirectional chunked stream.
+- **CONNECT Method**: Standard HTTP forward proxy `CONNECT` method.
+- **SSRF Defense Engine**: Automatically validates target hostnames and blocks loopback (`127.0.0.1`, `::1`), private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and cloud metadata (`169.254.169.254`) unless `-allow-private-ips` is explicitly set.
 
 ---
 
-## 🛠️ Installation & Quickstart
+## 💻 Client Integration
 
-### 1. Build and Start the Proxy Server
+### JavaScript / Browser Client (`syfetch.js`)
+`syfetch` acts as a drop-in replacement for standard `fetch()`:
 
-```bash
-# Build the proxy server
-go build -o syfetch-proxy main.go
+```javascript
+import { syfetch } from './syfetch.js';
 
-# Start the proxy server (default port 8080)
-./syfetch-proxy -port 8080
+// Perform an end-to-end encrypted request through the blind proxy
+const response = await syfetch('https://ca-pleas-psv.edupoint.com/PXP2_Login_Student.aspx', {
+    method: 'GET'
+}, 'ws://localhost:8080/ws');
+
+const html = await response.text();
 ```
 
-#### Server Command-Line Options:
-```bash
-./syfetch-proxy -h
-  -port int
-        Port for the blind proxy server to listen on (default 8080)
-  -host string
-        Host address to bind to (default "0.0.0.0")
-  -allow-private-ips
-        Allow connections to private/loopback IPs (useful for local dev/testing; default false)
-  -allowed-ports string
-        Comma-separated list of allowed upstream ports (default "443,8443,80,8080")
-  -dial-timeout int
-        Upstream connection timeout in seconds (default 10)
-  -idle-timeout int
-        Connection idle timeout in seconds (default 60)
-```
-
----
-
-## 💻 Client Usage Examples
-
-### JavaScript Browser Library ([`syfetch.js`](file:///home/chronos/syfetch/syfetch.js))
-`syfetch` is a 100% standard `fetch()` drop-in replacement. Include `syfetch.js` in your frontend application or import it:
-
-```html
-<script src="syfetch.js"></script>
-<script>
-  // 1. Configure the proxy URL (defaults to ws://localhost:8080/ws)
-  window.SYFETCH_URL = "ws://localhost:8080/ws";
-
-  // 2. Direct drop-in usage
-  async function loadData() {
-    const res = await syfetch("https://cloudflare.com/cdn-cgi/trace", {
-      headers: { "Authorization": "Bearer secret-token" }
-    });
-
-    console.log("Status:", res.status);
-    console.log("Headers:", res.headers.get("content-type"));
-    const data = await res.text();
-    console.log("Data:", data);
-  }
-
-  // 3. Or globally patch window.fetch across your entire application
-  syfetch.patchGlobalFetch();
-  // Now standard fetch() calls bypass CORS and are E2EE protected!
-  fetch("https://api.github.com/zen").then(r => r.text()).then(console.log);
-</script>
-```
-
-### Python E2EE Client ([`client/syfetch.py`](file:///home/chronos/syfetch/client/syfetch.py))
-Fetch any HTTPS target through the blind proxy with native SSL verification:
-
+### Python E2EE Client (`client/syfetch.py`)
 ```bash
 python3 client/syfetch.py https://cloudflare.com/cdn-cgi/trace --proxy-port 8080
 ```
 
-### Go E2EE Client ([`client/syfetch.go`](file:///home/chronos/syfetch/client/syfetch.go))
+### Go E2EE Client (`client/syfetch.go`)
 ```bash
 go run client/syfetch.go -url https://cloudflare.com/cdn-cgi/trace -proxy ws://127.0.0.1:8080/ws
 ```
-
-### Browser / Web Frontend Usage
-In web browsers, raw TCP sockets are restricted by the browser sandbox. Web applications achieve end-to-end encryption through **syfetch** by using:
-1. A WebSocket connection to the proxy: `ws://proxy.example.com/ws?target=api.target.com:443`
-2. A client-side TLS engine (such as WebAssembly `rustls-wasm` or pure-JS TLS engine using WebCrypto).
-3. Sending raw TLS records over the WebSocket. The browser sandbox verifies the certificate, decrypts responses locally, and completely hides all API tokens and headers from the proxy.
 
 ---
 
@@ -143,4 +162,4 @@ In web browsers, raw TCP sockets are restricted by the browser sandbox. Web appl
 ```bash
 go test -v ./...
 ```
-All unit tests and integration tests verify CORS headers, SSRF protections, and end-to-end TLS payload encryption.
+All unit and integration tests verify CORS headers, SSRF protections, `/privacy` endpoint metadata, and end-to-end encrypted tunnels.

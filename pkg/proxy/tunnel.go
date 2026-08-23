@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -13,13 +14,33 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// PrivacyInfo defines metadata about the proxy's privacy guarantees and consent checkmark requirements.
+type PrivacyInfo struct {
+	Type                     string `json:"type"`
+	Description              string `json:"description"`
+	ZeroKnowledge            bool   `json:"zeroKnowledge"`
+	LogsRequests             bool   `json:"logsRequests"`
+	TLSTermination           string `json:"tlsTermination"`
+	RequiresConsentCheckmark bool   `json:"requiresConsentCheckmark"`
+	ConsentCheckmarkText     string `json:"consentCheckmarkText"`
+}
+
+// PrivacyResponse is the JSON schema returned by /privacy.
+type PrivacyResponse struct {
+	Status  string      `json:"status"`
+	Name    string      `json:"name"`
+	Version string      `json:"version"`
+	Privacy PrivacyInfo `json:"privacy"`
+}
+
 // ProxyServer handles blind byte-tunneling to bypass CORS without TLS termination.
 type ProxyServer struct {
-	Policy       *SecurityPolicy
-	DialTimeout  time.Duration
-	IdleTimeout  time.Duration
-	Upgrader     websocket.Upgrader
-	Logger       *log.Logger
+	Policy      *SecurityPolicy
+	DialTimeout time.Duration
+	IdleTimeout time.Duration
+	Upgrader    websocket.Upgrader
+	Logger      *log.Logger
+	Privacy     PrivacyInfo
 }
 
 // Config provides configuration options for ProxyServer.
@@ -28,6 +49,7 @@ type Config struct {
 	DialTimeout time.Duration
 	IdleTimeout time.Duration
 	Logger      *log.Logger
+	Privacy     *PrivacyInfo
 }
 
 // NewProxyServer creates a new instance of the blind CORS proxy.
@@ -49,11 +71,25 @@ func NewProxyServer(cfg Config) *ProxyServer {
 		logger = log.Default()
 	}
 
+	privacy := cfg.Privacy
+	if privacy == nil {
+		privacy = &PrivacyInfo{
+			Type:                     "blind-proxy",
+			Description:              "syfetch operates as a blind Layer 4 byte relay. The TLS handshake and encryption are performed directly on your device, ensuring zero visibility into passwords, headers, or request contents.",
+			ZeroKnowledge:            true,
+			LogsRequests:             false,
+			TLSTermination:           "client",
+			RequiresConsentCheckmark: true,
+			ConsentCheckmarkText:     "I understand that traffic through this blind proxy is end-to-end encrypted directly on my device and the proxy operator has zero visibility into my credentials or data.",
+		}
+	}
+
 	return &ProxyServer{
 		Policy:      policy,
 		DialTimeout: dialTimeout,
 		IdleTimeout: idleTimeout,
 		Logger:      logger,
+		Privacy:     *privacy,
 		Upgrader: websocket.Upgrader{
 			ReadBufferSize:  32 * 1024,
 			WriteBufferSize: 32 * 1024,
@@ -88,6 +124,16 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleWebSocket(w, r)
 	case path == "/raw" || path == "/tunnel/raw":
 		s.handleRawStream(w, r)
+	case path == "/privacy":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		resp := PrivacyResponse{
+			Status:  "ok",
+			Name:    "syfetch",
+			Version: "1.0.0",
+			Privacy: s.Privacy,
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 	case path == "/health" || path == "/":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
