@@ -35,21 +35,23 @@ type PrivacyResponse struct {
 
 // ProxyServer handles blind byte-tunneling to bypass CORS without TLS termination.
 type ProxyServer struct {
-	Policy      *SecurityPolicy
-	DialTimeout time.Duration
-	IdleTimeout time.Duration
-	Upgrader    websocket.Upgrader
-	Logger      *log.Logger
-	Privacy     PrivacyInfo
+	Policy               *SecurityPolicy
+	DialTimeout          time.Duration
+	IdleTimeout          time.Duration
+	Upgrader             websocket.Upgrader
+	Logger               *log.Logger
+	Privacy              PrivacyInfo
+	AllowPrivateNetwork  bool
 }
 
 // Config provides configuration options for ProxyServer.
 type Config struct {
-	Policy      *SecurityPolicy
-	DialTimeout time.Duration
-	IdleTimeout time.Duration
-	Logger      *log.Logger
-	Privacy     *PrivacyInfo
+	Policy              *SecurityPolicy
+	DialTimeout         time.Duration
+	IdleTimeout         time.Duration
+	Logger              *log.Logger
+	Privacy             *PrivacyInfo
+	AllowPrivateNetwork bool
 }
 
 // NewProxyServer creates a new instance of the blind CORS proxy.
@@ -85,11 +87,12 @@ func NewProxyServer(cfg Config) *ProxyServer {
 	}
 
 	return &ProxyServer{
-		Policy:      policy,
-		DialTimeout: dialTimeout,
-		IdleTimeout: idleTimeout,
-		Logger:      logger,
-		Privacy:     *privacy,
+		Policy:              policy,
+		DialTimeout:         dialTimeout,
+		IdleTimeout:         idleTimeout,
+		Logger:              logger,
+		Privacy:             *privacy,
+		AllowPrivateNetwork: cfg.AllowPrivateNetwork,
 		Upgrader: websocket.Upgrader{
 			ReadBufferSize:  32 * 1024,
 			WriteBufferSize: 32 * 1024,
@@ -104,7 +107,7 @@ func NewProxyServer(cfg Config) *ProxyServer {
 // ServeHTTP handles all HTTP requests with CORS headers and route dispatching.
 func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Enable Full CORS for any web application origin
-	setFullCORSHeaders(w, r)
+	s.setFullCORSHeaders(w, r)
 
 	// Handle CORS Preflight
 	if r.Method == http.MethodOptions {
@@ -149,7 +152,7 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // setFullCORSHeaders sets permissive CORS headers to allow browser clients full access.
-func setFullCORSHeaders(w http.ResponseWriter, r *http.Request) {
+func (s *ProxyServer) setFullCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		origin = "*"
@@ -160,6 +163,10 @@ func setFullCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Expose-Headers", "*")
 	w.Header().Set("Access-Control-Allow-Credentials", "true")
 	w.Header().Set("Access-Control-Max-Age", "86400")
+
+	if s.AllowPrivateNetwork {
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+	}
 }
 
 // extractTarget retrieves the target host from query parameter or headers.

@@ -64,6 +64,7 @@ func generateTestTLSCert() (tls.Certificate, *x509.CertPool, error) {
 }
 
 func TestCORSPreflightAndHeaders(t *testing.T) {
+	// 1. Default (AllowPrivateNetwork: false)
 	proxySrv := NewProxyServer(Config{})
 
 	req := httptest.NewRequest(http.MethodOptions, "/ws", nil)
@@ -83,6 +84,18 @@ func TestCORSPreflightAndHeaders(t *testing.T) {
 	}
 	if res.Header.Get("Access-Control-Allow-Methods") == "" {
 		t.Errorf("missing CORS allow methods")
+	}
+	if res.Header.Get("Access-Control-Allow-Private-Network") != "" {
+		t.Errorf("expected no Access-Control-Allow-Private-Network header by default")
+	}
+
+	// 2. Enabled (AllowPrivateNetwork: true)
+	pnaSrv := NewProxyServer(Config{AllowPrivateNetwork: true})
+	rec2 := httptest.NewRecorder()
+	pnaSrv.ServeHTTP(rec2, req)
+	res2 := rec2.Result()
+	if res2.Header.Get("Access-Control-Allow-Private-Network") != "true" {
+		t.Errorf("expected Access-Control-Allow-Private-Network: true, got %s", res2.Header.Get("Access-Control-Allow-Private-Network"))
 	}
 }
 

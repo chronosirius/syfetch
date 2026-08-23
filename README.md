@@ -84,6 +84,8 @@ go build -o syfetch-proxy main.go
         Privacy description returned by /privacy
   -allow-private-ips
         Allow connections to private / loopback IPs (useful for local dev; default false)
+  -allow-private-network
+        Send Access-Control-Allow-Private-Network: true to allow public web apps to connect to localhost / private network proxies (Private Network Access / PNA; default false)
   -allowed-ports string
         Comma-separated list of allowed upstream ports (default "443,8443,80,8080")
   -dial-timeout int
