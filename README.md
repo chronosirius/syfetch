@@ -116,9 +116,14 @@ followed by an AEAD-sealed ciphertext — and has no path to the keys that seal 
   It cannot, for the same reason an ISP cannot silently intercept your bank: it does not
   control a trusted CA key. The client rejects the handshake and raises
   `SyfetchCertValidationError`.
-- **No tampering.** Every record is authenticated. Flipping, reordering, truncating, or
-  replaying records fails AEAD verification or the TLS sequence-number check, and the
-  session aborts.
+- **No undetected tampering.** Every record is authenticated. Flipping, reordering,
+  truncating a record, or replaying one fails AEAD verification or the TLS
+  sequence-number check, and the session aborts. Cutting the *stream* short is a
+  different matter: ending a connection forges nothing, so it is caught by the framing
+  rather than by the cipher. A `Content-Length` or chunked body that stops early is
+  rejected, and a body delimited only by end-of-stream is accepted only when the peer
+  sent `close_notify`. Plain `http://` targets have no such signal and can be silently
+  truncated — one more reason not to use them.
 - **Nothing to log.** The relay loop copies a byte slice from one socket to the other.
   There is no parser, no header inspection, and no payload logging anywhere in the data
   path. Connection-level metadata (target, byte counts, duration) is logged; content is
@@ -225,7 +230,7 @@ over a VPN as without one.
 | TLS termination | At the proxy | In the browser, native stack | In the browser (WASM) |
 | Operator sees plaintext | Yes, all of it | No | No |
 | Certificate verified by | The proxy | The browser, against the OS trust store | The client, against Mozilla roots |
-| Effect of a malicious operator | Credential theft, silent response tampering | Denial of service, plus metadata for every connection on the device | Denial of service only |
+| Effect of a malicious operator | Credential theft, silent response tampering | Denial of service, plus metadata for every connection on the device | Denial of service, and metadata for every call routed through it |
 | Effect of a proxy breach | Historical traffic exposed if it was logged | No plaintext existed to expose | No plaintext existed to expose |
 | Relay layer | HTTP request forwarding (L7) | IP packet forwarding (L3) | Byte relay (L4) |
 | Scope | One request at a time | Every connection on the device | One call, inside one page |

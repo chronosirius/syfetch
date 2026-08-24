@@ -40,7 +40,8 @@ rate, count — never on content.
 | --- | --- |
 | Operator reads credentials or bodies | TLS terminated in the browser; operator holds no keys |
 | Operator substitutes a certificate to intercept | Chain verified in the browser against Mozilla roots |
-| Operator tampers with responses | AEAD authentication on every record |
+| Operator tampers with response contents | AEAD authentication on every record |
+| Operator truncates a response | Length or chunked framing; `close_notify` for EOF-delimited bodies |
 | Network observer between browser and proxy | Inner TLS, plus `wss://` for the outer hop |
 | Caller reaches internal services through the proxy | Single-resolve IP validation against IANA blocklists |
 | DNS rebinding between check and dial | Dial by validated IP literal, never re-resolve |
@@ -73,7 +74,10 @@ Worth enumerating precisely, because "zero-knowledge" invites over-reading.
 - Log your IP, the destination host and port, timing, and byte counts.
 - Correlate that metadata across your connections over time.
 - Refuse, delay, throttle, or drop connections, selectively or in general.
-- Terminate a connection at a chosen moment, mid-response.
+- Terminate a connection at a chosen moment, mid-response. The client detects this and
+  fails the request rather than returning a partial body — but only for `https://`
+  targets, and only because the response framing or the missing `close_notify` gives it
+  away. Over `http://` a truncated response is indistinguishable from a complete one.
 - Serve a malicious client bundle, **if** they are also the origin serving your JavaScript.
   This is the one path to full compromise, and it is why the client's provenance is a
   separate trust decision from the proxy's.
@@ -359,7 +363,20 @@ Stated plainly, so nobody is surprised.
 8. **No per-token accounting.** A shared instance cannot attribute usage or revoke with an
    audit trail from the token list alone.
 9. **`trust_forwarded_headers` is dangerous if misapplied.** Directly reachable server plus
-   trusted headers equals no rate limiting.
+   trusted headers equals no rate limiting. The headers are now honoured only when the
+   immediate peer falls inside `server.trusted_proxy_cidrs`, which defaults to loopback
+   and the RFC 1918 / RFC 4193 ranges, so misapplying the flag requires the reverse
+   proxy's own address range to be reachable by attackers rather than merely being
+   enabled.
+10. **The `/privacy` binary hash is self-reported, not attested.** The server hashes its
+    own executable and returns the result over a channel the same operator controls, and
+    the client checks only that the field is a non-empty string — it is never compared
+    against a known-good value. A malicious operator returns the hash of an honest build
+    and passes. Treat it as a disclosure, like the rest of the `/privacy` block, not as
+    an integrity check.
+11. **`/privacy` is a hard dependency for every call.** The client refuses to open a
+    tunnel until that endpoint answers, so an unreachable or CORS-restricted `/privacy`
+    takes the whole client down, and each new proxy URL costs an extra round trip.
 
 ---
 
