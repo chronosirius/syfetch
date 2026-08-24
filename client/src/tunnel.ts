@@ -1,4 +1,5 @@
 import { ProxyConnectionError } from './errors.js';
+import { validateProxyPrivacy } from './privacy.js';
 
 export interface BlindSocketTunnelOptions {
   proxyUrl: string;
@@ -61,6 +62,9 @@ export class BlindSocketTunnel {
   async connect(): Promise<void> {
     if (this.connected) return;
     if (this.closed) throw new ProxyConnectionError('Cannot connect a closed tunnel');
+
+    // Verify proxy transparency metadata before connecting
+    await validateProxyPrivacy(this.options.proxyUrl);
 
     return new Promise<void>((resolve, reject) => {
       const timeoutMs = this.options.connectTimeoutMs ?? 15000;

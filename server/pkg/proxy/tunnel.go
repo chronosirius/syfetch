@@ -43,14 +43,22 @@ type PrivacyInfo struct {
 	TLSTermination           string `json:"tlsTermination"`
 	RequiresConsentCheckmark bool   `json:"requiresConsentCheckmark"`
 	ConsentCheckmarkText     string `json:"consentCheckmarkText"`
+	BinarySHA256             string `json:"binary_sha256"`
+	BinarySha256             string `json:"binarySha256,omitempty"`
+	SourceCodeURL            string `json:"source_code_url"`
+	SourceCodeUrl            string `json:"sourceCodeUrl,omitempty"`
 }
 
 // PrivacyResponse is the JSON schema returned by /privacy.
 type PrivacyResponse struct {
-	Status  string      `json:"status"`
-	Name    string      `json:"name"`
-	Version string      `json:"version"`
-	Privacy PrivacyInfo `json:"privacy"`
+	Status        string      `json:"status"`
+	Name          string      `json:"name"`
+	Version       string      `json:"version"`
+	BinarySHA256  string      `json:"binary_sha256"`
+	BinarySha256  string      `json:"binarySha256,omitempty"`
+	SourceCodeURL string      `json:"source_code_url"`
+	SourceCodeUrl string      `json:"sourceCodeUrl,omitempty"`
+	Privacy       PrivacyInfo `json:"privacy"`
 }
 
 // ProxyServer handles blind byte-tunneling to bypass CORS without TLS termination.
@@ -125,7 +133,21 @@ func NewProxyServer(cfg ProxyServerConfig) *ProxyServer {
 			TLSTermination:           "client",
 			RequiresConsentCheckmark: true,
 			ConsentCheckmarkText:     "I understand that traffic through this blind proxy is end-to-end encrypted directly on my device and the proxy operator has zero visibility into my credentials or data.",
+			BinarySHA256:             ComputeBinarySHA256(),
+			SourceCodeURL:            "https://github.com/chronosirius/syfetch",
 		}
+	}
+	if privacy.BinarySHA256 == "" {
+		privacy.BinarySHA256 = ComputeBinarySHA256()
+	}
+	if privacy.BinarySha256 == "" {
+		privacy.BinarySha256 = privacy.BinarySHA256
+	}
+	if privacy.SourceCodeURL == "" {
+		privacy.SourceCodeURL = "https://github.com/chronosirius/syfetch"
+	}
+	if privacy.SourceCodeUrl == "" {
+		privacy.SourceCodeUrl = privacy.SourceCodeURL
 	}
 
 	originVal := cfg.OriginValidator
@@ -215,10 +237,14 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		resp := PrivacyResponse{
-			Status:  "ok",
-			Name:    "syfetch",
-			Version: "1.0.0",
-			Privacy: s.Privacy,
+			Status:        "ok",
+			Name:          "syfetch",
+			Version:       "1.0.0",
+			BinarySHA256:  s.Privacy.BinarySHA256,
+			BinarySha256:  s.Privacy.BinarySHA256,
+			SourceCodeURL: s.Privacy.SourceCodeURL,
+			SourceCodeUrl: s.Privacy.SourceCodeURL,
+			Privacy:       s.Privacy,
 		}
 		_ = json.NewEncoder(w).Encode(resp)
 		return

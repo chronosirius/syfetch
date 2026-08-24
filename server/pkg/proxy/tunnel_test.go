@@ -424,6 +424,15 @@ func TestPrivacyEndpoint(t *testing.T) {
 	if !strings.Contains(string(body), "requiresConsentCheckmark") {
 		t.Fatalf("Expected body to contain requiresConsentCheckmark, got: %s", string(body))
 	}
+	if !strings.Contains(string(body), "binary_sha256") {
+		t.Fatalf("Expected body to contain binary_sha256, got: %s", string(body))
+	}
+	if !strings.Contains(string(body), "source_code_url") {
+		t.Fatalf("Expected body to contain source_code_url, got: %s", string(body))
+	}
+	if !strings.Contains(string(body), "https://github.com/chronosirius/syfetch") {
+		t.Fatalf("Expected body to contain source code repo URL, got: %s", string(body))
+	}
 }
 
 func TestHealthEndpoint(t *testing.T) {
