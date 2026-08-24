@@ -410,6 +410,13 @@ func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, cl
 				targetToClientBytes += int64(n)
 			}
 			if err != nil {
+				if err == io.EOF {
+					_ = wsConn.WriteControl(
+						websocket.CloseMessage,
+						websocket.FormatCloseMessage(websocket.CloseNormalClosure, "upstream closed"),
+						time.Now().Add(writeWait),
+					)
+				}
 				break
 			}
 		}

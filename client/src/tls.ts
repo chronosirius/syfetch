@@ -57,30 +57,37 @@ export class TlsRunner {
         throw new SyfetchTlsError(`Connection closed by proxy/peer during TLS handshake with '${this.hostname}'`);
       }
 
-      let bytesRead = 0;
-      try {
-        bytesRead = this.session.feed_incoming(chunk);
-      } catch (err: any) {
-        const errMsg = String(err?.message || err);
-        // Distinguish certificate validation errors from generic protocol/transport errors
-        if (
-          errMsg.includes('Cert') ||
-          errMsg.includes('cert') ||
-          errMsg.includes('Issuer') ||
-          errMsg.includes('issuer') ||
-          errMsg.includes('Expired') ||
-          errMsg.includes('expired') ||
-          errMsg.includes('Name') ||
-          errMsg.includes('hostname') ||
-          errMsg.includes('SAN') ||
-          errMsg.includes('Authority') ||
-          errMsg.includes('UnknownIssuer') ||
-          errMsg.includes('NotValidForName') ||
-          errMsg.includes('verification error')
-        ) {
-          throw new SyfetchCertValidationError(this.hostname, errMsg);
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        let bytesRead = 0;
+        try {
+          bytesRead = this.session.feed_incoming(chunk.subarray(offset));
+        } catch (err: any) {
+          const errMsg = String(err?.message || err);
+          // Distinguish certificate validation errors from generic protocol/transport errors
+          if (
+            errMsg.includes('Cert') ||
+            errMsg.includes('cert') ||
+            errMsg.includes('Issuer') ||
+            errMsg.includes('issuer') ||
+            errMsg.includes('Expired') ||
+            errMsg.includes('expired') ||
+            errMsg.includes('Name') ||
+            errMsg.includes('hostname') ||
+            errMsg.includes('SAN') ||
+            errMsg.includes('Authority') ||
+            errMsg.includes('UnknownIssuer') ||
+            errMsg.includes('NotValidForName') ||
+            errMsg.includes('verification error')
+          ) {
+            throw new SyfetchCertValidationError(this.hostname, errMsg);
+          }
+          throw new SyfetchTlsError(`TLS handshake failed for '${this.hostname}': ${errMsg}`);
         }
-        throw new SyfetchTlsError(`TLS handshake failed for '${this.hostname}': ${errMsg}`);
+        if (bytesRead === 0) {
+          break;
+        }
+        offset += bytesRead;
       }
 
       // Check if TLS engine produced response records (e.g. Client Finished)
@@ -131,10 +138,18 @@ export class TlsRunner {
         return null;
       }
 
-      try {
-        this.session.feed_incoming(chunk);
-      } catch (err: any) {
-        throw new SyfetchTlsError(`TLS decryption error: ${err.message || err}`);
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        let bytesRead = 0;
+        try {
+          bytesRead = this.session.feed_incoming(chunk.subarray(offset));
+        } catch (err: any) {
+          throw new SyfetchTlsError(`TLS decryption error: ${err.message || err}`);
+        }
+        if (bytesRead === 0) {
+          break;
+        }
+        offset += bytesRead;
       }
 
       // Handle any post-handshake outgoing data (e.g. alerts, session ticket ACKs)
