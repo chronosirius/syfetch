@@ -22,7 +22,7 @@ Reference clients in Go and Python, plus two browser demos, are in [`examples/`]
 - [Why this exists](#why-this-exists)
 - [How privacy is protected](#how-privacy-is-protected)
 - [What the operator can still observe](#what-the-operator-can-still-observe)
-- [Comparison with a conventional CORS proxy](#comparison-with-a-conventional-cors-proxy)
+- [Comparison with a CORS proxy and a VPN](#comparison-with-a-cors-proxy-and-a-vpn)
 - [Quick start](#quick-start)
 - [Repository layout](#repository-layout)
 - [Documentation](#documentation)
@@ -128,6 +128,52 @@ This is the same property that makes an HTTP `CONNECT` proxy safe to use for HTT
 contribution here is packaging it for the browser, where raw TCP is unavailable, by
 tunnelling over WebSocket and supplying a TLS stack that runs inside the page.
 
+### The same shape as IP routing
+
+None of this is a new idea. It is the internet's own layering, applied one level up.
+
+An IP router forwards a packet by reading only its header — destination address, length,
+TTL — and treats everything after that header as an opaque payload. It does not parse
+HTTP, does not hold TLS keys, and does not need to know whether the bytes are video, mail,
+or a protocol invented after the router shipped. Forwarding is decoupled from
+interpretation, and that decoupling is precisely why a single network can carry protocols
+its intermediate nodes have never heard of.
+
+syfetch gives the proxy that same role, one layer higher:
+
+| An IP router | The syfetch proxy |
+| --- | --- |
+| Reads the IP header: destination, length | Reads the envelope: `?target=`, the WebSocket frame header |
+| Payload is opaque and never parsed | The TLS record is opaque and never parsed |
+| Forwards toward the next hop | Copies the byte slice to the dialled socket |
+| Correctness and confidentiality are the endpoints' job | Correctness and confidentiality are the endpoints' job |
+| Adding function to the middle box buys nothing | Adding function to the proxy would only remove the guarantee |
+
+The encapsulation is literal rather than metaphorical. On the wire a request is an HTTP
+message inside TLS records, inside WebSocket frames, inside the outer `wss` TLS session,
+inside TCP, inside IP — each layer carrying the one above it without understanding it.
+syfetch adds one turn to that stack: WebSocket becomes the link layer for a TLS connection
+whose endpoints are a browser tab and the target server.
+
+The underlying rule is the end-to-end principle. A function like encryption can only be
+implemented completely at the communicating endpoints; placing it in the middle of the
+network is at best an optimisation and at worst a guarantee that is not one. A
+conventional CORS proxy breaks that rule by making the middle a mandatory endpoint.
+syfetch puts the endpoint back where the data is.
+
+Where the analogy stops is worth saying too, because it does not stop in syfetch's favour:
+
+- **The hop is named, chosen, and constant.** An IP packet's route is chosen for it, and no
+  single router is guaranteed to see an entire flow. Your proxy sees every connection you
+  send it, for its whole duration. That concentrates metadata rather than dispersing it.
+- **It is connection-oriented, not best-effort.** A router forwards independent datagrams;
+  the proxy holds one TCP socket and one WebSocket per call, and state lives for the
+  session.
+- **The header it reads is attacker-supplied.** A router's destination field is set by the
+  network stack; `?target=` is set by the caller. That is why the server must resolve and
+  validate it against SSRF blocklists before dialling — a check a router never has to make.
+  See [docs/security-model.md](docs/security-model.md).
+
 ---
 
 ## What the operator can still observe
@@ -164,18 +210,47 @@ not depend on that endpoint being truthful.
 
 ---
 
-## Comparison with a conventional CORS proxy
+## Comparison with a CORS proxy and a VPN
 
-| | Conventional CORS proxy | syfetch |
-| --- | --- | --- |
-| TLS termination | At the proxy | In the browser (WASM) |
-| Operator sees plaintext | Yes, all of it | No |
-| Certificate verified by | The proxy | The client, against Mozilla roots |
-| Effect of a malicious operator | Credential theft, silent response tampering | Denial of service only |
-| Effect of a proxy breach | Historical traffic exposed if it was logged | No plaintext existed to expose |
-| Relay layer | HTTP request forwarding (L7) | Byte relay (L4) |
-| HTTP versions to target | Whatever the proxy speaks | HTTP/1.1 |
-| Works with `http://` targets | Yes | Yes, but without the guarantee |
+A VPN is included because it is the most common thing syfetch gets mistaken for. The two
+share the property that matters most — a relay that carries traffic it cannot read — but
+they solve different problems. A VPN changes where your packets enter the network; it
+changes nothing about what the browser will let your page read. The same-origin policy is
+enforced inside the browser, so an API that sends no CORS headers is just as unreadable
+over a VPN as without one.
+
+| | Conventional CORS proxy | VPN or SOCKS tunnel | syfetch |
+| --- | --- | --- | --- |
+| Bypasses CORS | Yes | No — the browser still enforces the same-origin policy | Yes |
+| TLS termination | At the proxy | In the browser, native stack | In the browser (WASM) |
+| Operator sees plaintext | Yes, all of it | No | No |
+| Certificate verified by | The proxy | The browser, against the OS trust store | The client, against Mozilla roots |
+| Effect of a malicious operator | Credential theft, silent response tampering | Denial of service, plus metadata for every connection on the device | Denial of service only |
+| Effect of a proxy breach | Historical traffic exposed if it was logged | No plaintext existed to expose | No plaintext existed to expose |
+| Relay layer | HTTP request forwarding (L7) | IP packet forwarding (L3) | Byte relay (L4) |
+| Scope | One request at a time | Every connection on the device | One call, inside one page |
+| Setup cost | None in the browser | Client software and OS-level configuration | An npm package or a script tag |
+| IP address the target sees | The proxy's | The exit node's | The proxy's |
+| HTTP versions to target | Whatever the proxy speaks | Whatever the browser speaks, including HTTP/2 and HTTP/3 | HTTP/1.1 from the bundled client; the relay itself is version-agnostic |
+| Works with `http://` targets | Yes, and it is the worst case in this table: plaintext to the operator *and* to every hop past the proxy | Yes, plaintext to every hop past the exit node | Yes, but the guarantee does not apply; exposure matches the CORS proxy column |
+
+Read the VPN column as the reason syfetch is scoped the way it is: same blindness
+guarantee, but narrowed to a single `fetch()` call, with no install and no device-wide
+metadata trail — and, unlike a VPN, it actually gets the response into the page.
+
+Two rows deserve their footnotes:
+
+**`http://` targets are where the table collapses.** syfetch's guarantee is a property of
+the TLS session, so when there is no TLS there is nothing to hold. A plain-HTTP request is
+relayed as plaintext and is readable by the operator and by every hop between the proxy and
+the target — the same exposure the conventional-proxy column carries. It is worth being
+blunt about that column, too: a conventional CORS proxy is *more* exposed on an `http://`
+target than on an `https://` one, because the operator was already reading the plaintext
+and now every observer on the proxy-to-target hop reads it as well.
+
+**HTTP/1.1 is a client limitation, not a proxy one.** The proxy is a byte relay with no
+notion of HTTP at all, so nothing in it precludes HTTP/2 or HTTP/3 — see the row above and
+[Limitations](#limitations).
 
 ---
 
@@ -247,7 +322,8 @@ To route existing code through the tunnel without editing call sites, use
 ### Talk to the proxy from another language
 
 The tunnel is a plain byte pipe, so any language with a TLS library and a socket can use
-it — there is no syfetch-specific framing to implement. Working examples:
+it — there is no syfetch-specific framing to implement, and no HTTP version to agree on,
+because the relay does not know what protocol it is carrying. Working examples:
 
 ```bash
 # Go, using crypto/tls over the WebSocket tunnel
@@ -327,7 +403,11 @@ library need neither Rust nor `wasm-pack`.
 
 Known and intentional gaps in the current implementation:
 
-- **HTTP/1.1 only.** ALPN advertises `http/1.1`. There is no HTTP/2 or HTTP/3 support.
+- **HTTP/1.1 only, in the bundled client.** The TypeScript client advertises `http/1.1`
+  via ALPN, and its request encoder and response parser implement HTTP/1.1 only. This is a
+  limitation of that client, not of the transport: the proxy relays bytes and has no notion
+  of HTTP version, so a caller bringing its own TLS and HTTP stack over the raw or `CONNECT`
+  transport can negotiate whatever the target supports.
 - **No redirect following.** A 3xx response is returned as-is; the caller decides what to
   do with `Location`.
 - **No automatic decompression.** The client does not send `Accept-Encoding` and does not
