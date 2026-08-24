@@ -12,6 +12,7 @@ start live in the [root README](../README.md).
 | Run a proxy in production | [deployment.md](deployment.md), then [configuration.md](configuration.md) |
 | Write a client in another language | [protocol.md](protocol.md) |
 | Audit or modify the cryptography | [encryption.md](encryption.md) |
+| See what an external review found | [audit-2026-08.md](audit-2026-08.md) |
 | Contribute code | [../CONTRIBUTING.md](../CONTRIBUTING.md), then [architecture.md](architecture.md) |
 
 ## All documents
