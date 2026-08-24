@@ -1,189 +1,367 @@
-# 🛡️ syfetch: Privacy-Preserving Blind CORS Proxy (Zero-Knowledge / E2EE)
+# syfetch
 
-A high-performance, privacy-preserving proxy server and client library designed to **bypass browser CORS restrictions** while **strictly preserving zero-knowledge privacy and end-to-end encryption**.
+A blind CORS proxy. syfetch lets a browser application talk to HTTPS services that do not
+send CORS headers, without granting the proxy operator the ability to read the traffic.
+The TLS session is negotiated inside the browser by a Rust TLS stack compiled to
+WebAssembly; the proxy moves opaque TLS records between the browser and the target and
+never holds a session key.
 
----
+The project has two halves:
 
-## 🔒 Plain-English Privacy Guarantee (Non-Technical)
+| Component | Path | Language | Role |
+| --- | --- | --- | --- |
+| Proxy server | [`server/`](server) | Go | Layer 4 byte relay over WebSocket, raw stream, or HTTP CONNECT |
+| Client library | [`client/`](client) | TypeScript + Rust/WASM | `fetch()`-compatible API that terminates TLS in the browser |
 
-### What is syfetch?
-Web browsers prevent web apps from directly fetching data from external services unless those services enable "CORS" headers. Many school portals, student information systems, and third-party APIs do not include CORS headers.
-
-**syfetch solves this without ever seeing your data.**
-
-### How is your privacy protected?
-Unlike traditional web proxies that read your logins, passwords, and data in plaintext:
-- **Zero Visibility**: syfetch operates as a **blind pipe** (a Layer 4 byte relay).
-- **Direct Encryption**: Your web browser negotiates encryption (TLS 1.3 / 1.2) **directly** with the destination server through the tunnel using a pure-Rust TLS engine compiled to WebAssembly (`wasm32-unknown-unknown`).
-- **No Password Exposure**: The proxy only carries encrypted binary packets (ciphertext). The proxy operator, server host, and network observers **cannot view your password, token, student records, or API contents**.
-- **No Data Logging**: syfetch never inspects, parses, or logs payload contents.
+Reference clients in Go and Python, plus two browser demos, are in [`examples/`](examples).
 
 ---
 
-## ⚖️ Threat Model: Traditional CORS Proxies vs. syfetch
+## Table of contents
 
-| Security & Privacy Feature | Standard CORS Proxy (e.g. `cors-anywhere`) | **syfetch Blind CORS Proxy** |
-| :--- | :--- | :--- |
-| **TLS / HTTPS Termination** | Decrypted at the proxy server | **Encrypted directly on your device via WASM TLS** |
-| **Proxy Visibility** | Plaintext passwords, tokens, cookies, & data | **Zero visibility** (opaque binary ciphertext only) |
-| **Man-in-the-Middle (MITM) Risk** | **High** (Proxy operator can read or modify data) | **Cryptographically impossible** |
-| **Certificate Verification** | Done by proxy (client must trust proxy) | **Done directly by client** with Mozilla root store (`webpki-roots`) |
-| **CORS Bypassing** | Yes | **Yes** (Permissive CORS headers on tunnel endpoints) |
+- [Why this exists](#why-this-exists)
+- [How privacy is protected](#how-privacy-is-protected)
+- [What the operator can still observe](#what-the-operator-can-still-observe)
+- [Comparison with a conventional CORS proxy](#comparison-with-a-conventional-cors-proxy)
+- [Quick start](#quick-start)
+- [Repository layout](#repository-layout)
+- [Documentation](#documentation)
+- [Requirements](#requirements)
+- [Limitations](#limitations)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
 
 ---
 
-## 🏛️ Repository Architecture
+## Why this exists
 
-The repository is cleanly structured into modular directories:
+Browsers refuse to hand a page the response from a cross-origin request unless the target
+server opts in with CORS headers. Many APIs — school portals, student information systems,
+municipal services, older enterprise endpoints — never send those headers and never will.
+The usual workaround is a CORS proxy: the page sends the request to a server you control,
+that server makes the request, and it replies with permissive CORS headers.
+
+That workaround has a cost that is rarely stated plainly. A conventional CORS proxy
+terminates TLS. It holds the session keys for the connection to the target, so every
+credential, cookie, bearer token, and response body passes through it in plaintext. The
+proxy operator is fully trusted, whether or not they want to be.
+
+syfetch removes that trust requirement. The proxy still bypasses CORS, but it is
+structurally unable to read what passes through it.
+
+---
+
+## How privacy is protected
+
+The core idea: **move the TLS endpoint from the proxy into the browser tab.**
+
+### The trust boundary
+
+In a conventional proxy there are two independent TLS connections — browser to proxy, and
+proxy to target — and the proxy sits between them in plaintext. In syfetch there is one
+TLS connection, and its two endpoints are the browser and the target server. The proxy
+carries that single connection's bytes.
 
 ```
-syfetch/
-├── .github/
-│   └── workflows/
-│       ├── ci.yml                          # Continuous Integration (Server tests + cross-compilation, Client WASM + tests)
-│       └── release.yml                     # Multi-Platform Go Releases (Win/Linux/ARM64) & NPM Provenance Publishing
-├── server/                                 # Go Blind Layer 4 Relay Proxy Backend
-│   ├── cmd/syfetch-proxy/main.go           # Server entrypoint with TOML & CLI flag support
-│   ├── pkg/proxy/                          # Core proxy package (SSRF zero-TOCTOU, auth, rate limiting, sync.Pool)
-│   ├── syfetch.toml.example                # Documented configuration template
-│   ├── go.mod / go.sum
-│   └── README.md
-├── client/                                 # TypeScript / Rust WebAssembly Client Package
-│   ├── crates/syfetch-wasm-tls/            # Rustls 0.23 WASM TLS engine with Mozilla root certificates
-│   ├── src/                                # Modular TypeScript fetch engine & stream reader
-│   ├── test/                               # Adversarial & certificate validation test suites
-│   ├── dist/                               # Dual-target distribution bundles (ESM, CJS, DTS, Browser IIFE)
-│   ├── package.json / tsup.config.ts
-│   └── README.md
-└── examples/                               # Standalone Demos and Multi-Language Clients
-    ├── browser/
-    │   ├── index.html                      # Interactive drop-in fetch tester UI
-    │   └── browser_demo.html               # Visual E2EE architecture demo UI
-    ├── go/syfetch.go                       # Standalone Go CLI client
-    └── python/syfetch.py                   # Standalone Python CLI client
+Conventional CORS proxy
+
+  Browser  --TLS #1-->  Proxy  --TLS #2-->  Target
+                          |
+                    plaintext here:
+                    passwords, cookies,
+                    tokens, response bodies
+
+syfetch
+
+  Browser  ==================== TLS ====================>  Target
+                |                          |
+                +---- opaque records ----> Proxy ----+
+                      ciphertext only, no key material
 ```
+
+### What actually happens on the wire
+
+1. The client library opens a WebSocket to the proxy with the destination encoded in the
+   query string: `wss://proxy.example/ws?target=api.example.com:443`.
+2. The proxy resolves that hostname once, checks every resolved address against an SSRF
+   blocklist, and opens a plain TCP socket to the validated IP. It performs no TLS of its
+   own on that socket.
+3. The WASM TLS engine in the browser produces a `ClientHello` and hands it to the client
+   library, which sends it as a binary WebSocket frame. The proxy writes those bytes to
+   the TCP socket unmodified. Bytes read back from the socket return as binary frames.
+4. The TLS 1.3 (or 1.2) handshake completes between the browser and the target through
+   that pipe. The key exchange is ephemeral Diffie-Hellman; the resulting traffic secrets
+   exist only inside the WASM linear memory of that browser tab and inside the target
+   server.
+5. The certificate chain presented by the target is verified in the browser by
+   [`rustls`](https://github.com/rustls/rustls) against the Mozilla root program
+   ([`webpki-roots`](https://github.com/rustls/webpki-roots)): signature chain to a trusted
+   root, validity window, and SAN/hostname match. A failure aborts the connection before
+   any request bytes are written.
+6. The HTTP request is serialized, encrypted into TLS `application_data` records, and
+   sent. The response is decrypted in the browser and surfaced as a standard streaming
+   `Response`.
+
+### Why the operator cannot decrypt this
+
+The proxy never participates in the handshake. It sees TLS records — a five-byte header
+followed by an AEAD-sealed ciphertext — and has no path to the keys that seal them:
+
+- **No key material.** The client's ephemeral private key is generated inside WASM and
+  never leaves it. Under TLS 1.3 everything after `ServerHello` is encrypted, so a passive
+  relay does not even observe the server's certificate.
+- **No substitution attack.** A proxy that tried to insert its own certificate would have
+  to present a chain that validates against the Mozilla roots for the requested hostname.
+  It cannot, for the same reason an ISP cannot silently intercept your bank: it does not
+  control a trusted CA key. The client rejects the handshake and raises
+  `SyfetchCertValidationError`.
+- **No tampering.** Every record is authenticated. Flipping, reordering, truncating, or
+  replaying records fails AEAD verification or the TLS sequence-number check, and the
+  session aborts.
+- **Nothing to log.** The relay loop copies a byte slice from one socket to the other.
+  There is no parser, no header inspection, and no payload logging anywhere in the data
+  path. Connection-level metadata (target, byte counts, duration) is logged; content is
+  not.
+
+This is the same property that makes an HTTP `CONNECT` proxy safe to use for HTTPS. The
+contribution here is packaging it for the browser, where raw TCP is unavailable, by
+tunnelling over WebSocket and supplying a TLS stack that runs inside the page.
 
 ---
 
-## 🚀 Server Quickstart & Configuration
+## What the operator can still observe
 
-### 1. Build and Run
+A blind relay is not an anonymity network. Being precise about the residual exposure
+matters more than the guarantee itself.
+
+| Visible to the proxy operator | Not visible |
+| --- | --- |
+| Your IP address | Request and response bodies |
+| The destination hostname and port, both from `?target=` and from the SNI field of the `ClientHello` | Request method, path, query string, and headers |
+| Byte counts in each direction, and packet timing | Cookies, `Authorization` headers, API keys |
+| Connection start and end time | HTTP status codes and response headers |
+| The `Origin` header of the page that opened the tunnel | The target's certificate (TLS 1.3 encrypts it) |
+
+Further caveats worth stating explicitly:
+
+- **`http://` targets are not encrypted.** The client supports plain HTTP targets, and in
+  that mode the proxy sees everything, exactly like any other proxy. Use `https://` for
+  any request carrying data you care about.
+- **You must trust wherever the client code came from.** The guarantee is about the proxy,
+  not about the page. If an attacker controls the JavaScript bundle served to the browser,
+  no transport property saves you. Pin a version, use Subresource Integrity for CDN loads,
+  or vendor the bundle.
+- **Traffic analysis is possible.** Sizes and timings can identify which endpoint you hit
+  even when contents are sealed.
+- **The operator can deny service.** They can drop, delay, or refuse connections. They
+  cannot read or forge them.
+
+The server publishes its own claims in machine-readable form at `GET /privacy`, which is
+useful for a client that wants to show the user what it is connecting through. Those are
+claims by the operator, not proof — the cryptographic guarantee stands on its own and does
+not depend on that endpoint being truthful.
+
+---
+
+## Comparison with a conventional CORS proxy
+
+| | Conventional CORS proxy | syfetch |
+| --- | --- | --- |
+| TLS termination | At the proxy | In the browser (WASM) |
+| Operator sees plaintext | Yes, all of it | No |
+| Certificate verified by | The proxy | The client, against Mozilla roots |
+| Effect of a malicious operator | Credential theft, silent response tampering | Denial of service only |
+| Effect of a proxy breach | Historical traffic exposed if it was logged | No plaintext existed to expose |
+| Relay layer | HTTP request forwarding (L7) | Byte relay (L4) |
+| HTTP versions to target | Whatever the proxy speaks | HTTP/1.1 |
+| Works with `http://` targets | Yes | Yes, but without the guarantee |
+
+---
+
+## Quick start
+
+### Run the proxy
+
+Requires Go 1.24 or newer.
+
 ```bash
-# Navigate to server directory
 cd server
-
-# Build the proxy server binary
 go build -trimpath -ldflags="-s -w" -o dist/syfetch-proxy ./cmd/syfetch-proxy
 
-# Run with structured TOML configuration
-./dist/syfetch-proxy -config syfetch.toml.example
+# Defaults: bind 0.0.0.0:8080, SSRF protection on, ports 80/443/8080/8443, no auth
+./dist/syfetch-proxy
 
-# Or run with CLI flags
-./dist/syfetch-proxy -port 8080 -host 0.0.0.0
+# Or with a configuration file
+cp syfetch.toml.example syfetch.toml
+./dist/syfetch-proxy -config syfetch.toml
 ```
 
-### 2. Structured TOML Configuration (`syfetch.toml`)
-```toml
-[server]
-host = "0.0.0.0"
-port = 8080
-dial_timeout_seconds = 10
-idle_timeout_seconds = 60
-shutdown_timeout_seconds = 15
-allow_private_network = true
-max_connections = 1000
-max_connections_per_ip = 50
+Confirm it is up:
 
-[security]
-allow_private_ips = false
-allow_all_ports = true
-allowed_ports = [80, 443, 8443, 8080]
-
-[auth]
-enabled = false
-allowed_tokens = ["secret-token-1"]
-
-[rate_limit]
-enabled = true
-requests_per_minute = 120.0
-burst = 30
+```bash
+curl http://localhost:8080/health
 ```
 
----
+Full option reference: [docs/configuration.md](docs/configuration.md).
 
-## 💻 Client Integration & Usage
+### Use the client
 
-### 1. Install via NPM
 ```bash
 npm install syfetch
 ```
 
-### 2. Drop-in `syfetch()` Usage
 ```typescript
 import { syfetch } from 'syfetch';
 
 const response = await syfetch('https://api.github.com/zen', {
-  method: 'GET',
-  headers: { 'User-Agent': 'my-app' },
   proxy: 'ws://localhost:8080/ws',
 });
 
-console.log('Status:', response.status);
-console.log('Decrypted TLS Version:', response.tlsVersion);
-const text = await response.text();
-console.log('Body:', text);
+console.log(response.status);       // 200
+console.log(response.tlsVersion);   // TLSv1_3
+console.log(response.cipherSuite);  // TLS13_AES_128_GCM_SHA256
+console.log(await response.text());
 ```
 
-### 3. Standalone Browser Distribution
+`response.tlsVersion` and `response.cipherSuite` are reported by the TLS engine running in
+your page, so they describe the connection your browser actually negotiated with the
+target.
+
+As a script tag, with no build step:
+
 ```html
-<!-- Load compiled browser bundle -->
 <script src="https://unpkg.com/syfetch/dist/syfetch.browser.js"></script>
 <script>
-  window.SYFETCH_URL = "ws://localhost:8080/ws";
+  window.SYFETCH_URL = 'ws://localhost:8080/ws';
 
-  syfetch("https://cloudflare.com/cdn-cgi/trace")
-    .then(res => res.text())
-    .then(data => console.log(data));
+  syfetch('https://cloudflare.com/cdn-cgi/trace')
+    .then((res) => res.text())
+    .then(console.log);
 </script>
 ```
 
----
+To route existing code through the tunnel without editing call sites, use
+`patchGlobalFetch()`. See [docs/client-api.md](docs/client-api.md).
 
-## 🔄 Multi-Platform CI/CD & Release Automation
+### Talk to the proxy from another language
 
-`syfetch` includes automated GitHub Actions workflows:
+The tunnel is a plain byte pipe, so any language with a TLS library and a socket can use
+it — there is no syfetch-specific framing to implement. Working examples:
 
-- **CI (`.github/workflows/ci.yml`)**:
-  - Validates Go 1.24/1.26 server tests (`go test -v -race ./...`) and cross-compilation.
-  - Builds Rust WASM TLS crate, compiles dual client bundles, runs TypeScript typecheck, and executes vitest test matrix.
-- **Release (`.github/workflows/release.yml`)**:
-  - Automatically cross-compiles Go server binaries:
-    - `syfetch-proxy-windows-amd64.exe`
-    - `syfetch-proxy-linux-amd64`
-    - `syfetch-proxy-linux-arm64`
-  - Generates `checksums.sha256` SHA-256 digest manifest.
-  - Uploads compiled binaries and checksums to GitHub Release assets.
-  - Verifies SemVer tag match and publishes `syfetch` package to npm with cryptographic provenance attestation (`--provenance`).
-
----
-
-## 🧪 Testing
-
-### Server Test Suite
 ```bash
-cd server
-go test -v -race ./...
+# Go, using crypto/tls over the WebSocket tunnel
+go run ./examples/go/syfetch.go -url https://cloudflare.com/cdn-cgi/trace
+
+# Python, using the standard library ssl module over the raw tunnel
+python examples/python/syfetch.py https://cloudflare.com/cdn-cgi/trace
 ```
 
-### Client Test Suite
-```bash
-cd client
-npm run typecheck
-npm test
+The wire format is specified in [docs/protocol.md](docs/protocol.md).
+
+---
+
+## Repository layout
+
+```
+syfetch/
+├── server/                       Go proxy server
+│   ├── cmd/syfetch-proxy/        Entry point, flag parsing, signal handling
+│   ├── pkg/proxy/
+│   │   ├── tunnel.go             Routing, WebSocket/raw/CONNECT relays
+│   │   ├── security.go           Target parsing, DNS resolution, SSRF blocklists
+│   │   ├── auth.go               Token authentication, CORS origin validation
+│   │   ├── rate_limiter.go       Per-IP token bucket, client IP extraction
+│   │   ├── tracker.go            Connection accounting and graceful draining
+│   │   └── config.go             TOML loading, validation, subsystem construction
+│   └── syfetch.toml.example      Annotated configuration template
+├── client/                       TypeScript + Rust/WASM client library
+│   ├── crates/syfetch-wasm-tls/  rustls engine compiled to wasm32-unknown-unknown
+│   ├── src/
+│   │   ├── fetch.ts              Public syfetch() entry point and response framing
+│   │   ├── tunnel.ts             WebSocket transport to the proxy
+│   │   ├── tls.ts                Drives the WASM session over the tunnel
+│   │   ├── http.ts               Request serialization, response parsing, chunk buffer
+│   │   └── headers.ts request.ts response.ts errors.ts wasm-loader.ts
+│   └── test/                     Vitest suites, including a live BadSSL matrix
+├── examples/                     Browser demos, Go client, Python client
+├── docs/                         Protocol and design documentation
+└── .github/workflows/            CI and release automation
 ```
 
 ---
 
-## 📄 License
+## Documentation
 
-MIT License. Copyright (c) 2026 chronosirius.
+| Document | Contents |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | Component boundaries, data flow, concurrency model |
+| [docs/protocol.md](docs/protocol.md) | Wire protocol: endpoints, framing, status codes, close codes |
+| [docs/encryption.md](docs/encryption.md) | TLS engine, trust store, verification, WASM bridge contract |
+| [docs/authentication.md](docs/authentication.md) | Token authentication, CORS origins, Private Network Access |
+| [docs/security-model.md](docs/security-model.md) | Threat model, SSRF defenses, abuse controls, residual risks |
+| [docs/configuration.md](docs/configuration.md) | Complete TOML and CLI reference with precedence rules |
+| [docs/client-api.md](docs/client-api.md) | TypeScript API surface, options, errors, streaming |
+| [docs/deployment.md](docs/deployment.md) | Production deployment, TLS termination, reverse proxies |
+| [docs/testing.md](docs/testing.md) | Test suites and how to run them |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, conventions, review expectations |
+
+---
+
+## Requirements
+
+| | Version |
+| --- | --- |
+| Go (server) | 1.24 or newer |
+| Node.js (client build and tests) | 20 or newer |
+| Rust (client build) | Stable, with the `wasm32-unknown-unknown` target |
+| `wasm-pack` | 0.12 or newer |
+| Browser | Any with `WebAssembly`, `WebSocket`, and `ReadableStream` support |
+
+The published npm package embeds the compiled WASM module as base64, so consumers of the
+library need neither Rust nor `wasm-pack`.
+
+---
+
+## Limitations
+
+Known and intentional gaps in the current implementation:
+
+- **HTTP/1.1 only.** ALPN advertises `http/1.1`. There is no HTTP/2 or HTTP/3 support.
+- **No redirect following.** A 3xx response is returned as-is; the caller decides what to
+  do with `Location`.
+- **No automatic decompression.** The client does not send `Accept-Encoding` and does not
+  decode a compressed body if one arrives.
+- **`AbortSignal` is accepted but not honoured.** Use the `timeout` option instead.
+- **No connection reuse.** Each call opens a tunnel, sends `Connection: close`, and closes.
+- **Duplicate response headers are joined.** `SyHeaders` merges repeated headers with
+  `", "`, so `getSetCookie()` returns a single joined entry rather than a list.
+- **`formData()` is unimplemented** on `SyResponse`.
+- **Cookies are not managed.** There is no cookie jar; set `Cookie` yourself if you need it.
+
+---
+
+## Contributing
+
+Bug reports, protocol clarifications, and pull requests are welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, coding conventions, and what
+a reviewable change looks like.
+
+---
+
+## Security
+
+This is a security tool, and mistakes in it have real consequences. Please do not open a
+public issue for a vulnerability. Report it privately through GitHub Security Advisories
+on the repository, or to the maintainer listed in `client/package.json`.
+
+Anyone running a public instance should read [docs/security-model.md](docs/security-model.md)
+and [docs/deployment.md](docs/deployment.md) first. An unauthenticated proxy with a
+permissive port policy is an open relay, and the SSRF blocklist is the only thing standing
+between it and your internal network.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
