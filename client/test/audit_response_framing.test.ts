@@ -275,7 +275,7 @@ describe('[AUDIT] resource limits against a hostile target', () => {
     await expect(
       syfetch('http://target.test/', { proxy: proxy(), maxResponseSize: 1024 * 1024 })
     ).rejects.toThrow();
-  }, 20000);
+  }, 8000);
 
   it('RL-02 a declared chunk larger than maxResponseSize must fail before buffering it', async () => {
     setScript((_req, send, _close, gone) => {
@@ -297,7 +297,7 @@ describe('[AUDIT] resource limits against a hostile target', () => {
       maxResponseSize: 512 * 1024,
     });
     await expect(res.text()).rejects.toThrow();
-  }, 20000);
+  }, 8000);
 });
 
 describe('[AUDIT] abort and cancellation', () => {
@@ -313,7 +313,7 @@ describe('[AUDIT] abort and cancellation', () => {
     await expect(
       syfetch('http://target.test/', { proxy: proxy(), signal: ac.signal })
     ).rejects.toThrow(/abort/i);
-  }, 10000);
+  }, 6000);
 
   it('AB-02 a signal already aborted must reject immediately without opening a tunnel', async () => {
     setScript(() => {
@@ -326,5 +326,5 @@ describe('[AUDIT] abort and cancellation', () => {
     await expect(
       syfetch('http://target.test/', { proxy: proxy(), signal: ac.signal })
     ).rejects.toThrow(/abort/i);
-  }, 10000);
+  }, 6000);
 });
