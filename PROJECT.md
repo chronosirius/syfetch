@@ -36,7 +36,7 @@
 | 2 | M2: Go Server Security & Architecture | SSRF zero-TOCTOU, IANA blocklists, auth/origin, rate limiting, buffer pool, graceful shutdown, TOML | M1 | DONE |
 | 3 | M3: Client Rustls WASM TLS Engine | Rust WASM crate, `rustls` + `webpki-roots`, WASM bridge, TypeScript client, zero-copy buffer | M1 | DONE |
 | 4 | M4: Dual Distribution & Release CI/CD | Dual build ESM/browser, GitHub Actions release & CI workflows for multi-platform binaries & npm publish | M2, M3 | DONE |
-| 5 | M5: E2E Verification & Git Publishing | Full test pass (Go + WASM/JS), adversarial security checks, commit & push to origin main | M4 | PLANNED |
+| 5 | M5: E2E Verification & Git Publishing | Full test pass (Go + WASM/JS), adversarial security checks, commit & push to origin main | M4 | DONE |
 
 ## Interface Contracts
 
