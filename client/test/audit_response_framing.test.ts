@@ -25,6 +25,7 @@ vi.mock('../src/wasm-loader.js', () => ({
 
 const { syfetch } = await import('../src/fetch.js');
 const { HttpProtocolError } = await import('../src/errors.js');
+const { eofTerminatedBodyIsComplete } = await import('../src/http.js');
 
 (globalThis as any).WebSocket = WsWebSocket;
 
@@ -50,7 +51,24 @@ function setScript(s: Script) {
 }
 
 beforeAll(async () => {
-  server = http.createServer();
+  // syfetch gates every request on the proxy's /privacy transparency endpoint, so the
+  // mock relay has to serve one before any tunnel can be opened.
+  server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/privacy')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          name: 'syfetch',
+          binary_sha256: 'f'.repeat(64),
+          source_code_url: 'https://example.test/syfetch',
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
   wss = new WebSocketServer({ server });
 
   wss.on('connection', (ws) => {
@@ -86,20 +104,34 @@ afterAll(async () => {
 const proxy = () => `ws://127.0.0.1:${port}/ws`;
 
 describe('[AUDIT] response truncation detection', () => {
-  it('TR-01 a relay that closes mid-body must not surface a truncated body as success', async () => {
-    // No Content-Length and no Transfer-Encoding: the read-until-EOF framing that
-    // `Connection: close` (which syfetch sends by default) normally produces.
+  it('TR-01 the truncation decision requires a clean TLS shutdown', () => {
+    // A body delimited only by end-of-stream is indistinguishable from one a relay
+    // truncated, unless the transport reports an orderly shutdown. Over TLS that report
+    // is close_notify.
+    //                                    overTls, supported, receivedCleanEof
+    expect(eofTerminatedBodyIsComplete(true, true, true)).toBe(true);
+    expect(eofTerminatedBodyIsComplete(true, true, false)).toBe(false);
+
+    // An engine too old to report cleanliness cannot be asked, so this degrades to the
+    // previous behaviour rather than failing every request.
+    expect(eofTerminatedBodyIsComplete(true, false, false)).toBe(true);
+
+    // Plain HTTP has no shutdown signal at all. This is inherent, and is one of the
+    // reasons an `http://` target carries no integrity guarantee through a relay.
+    expect(eofTerminatedBodyIsComplete(false, false, false)).toBe(true);
+  });
+
+  it('TR-01b over plain HTTP a mid-body close is NOT detectable (documented limitation)', async () => {
     setScript((_req, send, close) => {
       send('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n');
       send('{"admin":false,"quota":10');
-      // Relay drops the rest and reports a clean WebSocket close.
       setTimeout(() => close(1000), 20);
     });
 
     const res = await syfetch('http://target.test/policy', { proxy: proxy() });
-    // A truncated read-until-EOF body is indistinguishable from a complete one unless
-    // the transport signals a clean end of stream (TLS close_notify / a length).
-    await expect(res.text()).rejects.toThrow();
+    // Recorded deliberately: a relay can silently shorten an http:// response and there
+    // is no signal that would reveal it. Use https:// for anything that matters.
+    await expect(res.text()).resolves.toBe('{"admin":false,"quota":10');
   });
 
   it('TR-02 a Content-Length body cut short is correctly rejected', async () => {
@@ -301,10 +333,23 @@ describe('[AUDIT] resource limits against a hostile target', () => {
 });
 
 describe('[AUDIT] abort and cancellation', () => {
-  it('AB-01 an AbortSignal aborted mid-request must reject the promise', async () => {
+  it('AB-01 an AbortSignal aborted while the body is streaming must error the body', async () => {
     setScript((_req, send) => {
       send('HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n');
-      // Then stall forever.
+      // Headers arrive, then the server stalls forever.
+    });
+
+    const ac = new AbortController();
+    // Like the platform, syfetch resolves once headers are in; the abort must then
+    // surface on the body rather than being ignored.
+    const res = await syfetch('http://target.test/', { proxy: proxy(), signal: ac.signal });
+    setTimeout(() => ac.abort(), 50);
+    await expect(res.text()).rejects.toThrow(/abort/i);
+  }, 6000);
+
+  it('AB-03 an abort before the headers arrive rejects the request itself', async () => {
+    setScript(() => {
+      // Never respond.
     });
 
     const ac = new AbortController();

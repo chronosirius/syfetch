@@ -19,6 +19,10 @@ pub struct TlsClientSession {
     outgoing_buffer: Vec<u8>,
     plaintext_buffer: Vec<u8>,
     hostname: String,
+    /// Set once rustls reports a clean end of stream, which it does only after the peer
+    /// sends close_notify. Without this the caller cannot tell a complete response from
+    /// one a relay truncated by dropping the connection.
+    peer_closed_cleanly: bool,
 }
 
 /// Helper to build a rustls ClientConfig with Mozilla roots and ALPN.
@@ -75,6 +79,7 @@ impl TlsClientSession {
             outgoing_buffer: Vec::with_capacity(4096),
             plaintext_buffer: Vec::new(),
             hostname: hostname.to_string(),
+            peer_closed_cleanly: false,
         };
 
         // Emit initial ClientHello into outgoing_buffer
@@ -148,18 +153,54 @@ impl TlsClientSession {
 
     fn drain_plaintext_from_reader(&mut self) -> Result<(), JsValue> {
         let mut buf = vec![0u8; 16384];
-        let mut reader = self.conn.reader();
+        let mut clean_eof = false;
+        {
+            let mut reader = self.conn.reader();
 
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => self.plaintext_buffer.extend_from_slice(&buf[..n]),
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(JsValue::from_str(&format!("TLS plaintext read error: {e}"))),
+            loop {
+                match reader.read(&mut buf) {
+                    // rustls returns Ok(0) from a non-empty read only after the peer sent
+                    // close_notify. A transport EOF without close_notify surfaces as
+                    // UnexpectedEof, and merely having no data right now surfaces as
+                    // WouldBlock, so this is an unambiguous clean-shutdown signal.
+                    Ok(0) => {
+                        clean_eof = true;
+                        break;
+                    }
+                    Ok(n) => self.plaintext_buffer.extend_from_slice(&buf[..n]),
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                    Err(e) => {
+                        return Err(JsValue::from_str(&format!("TLS plaintext read error: {e}")))
+                    }
+                }
             }
         }
 
+        if clean_eof {
+            self.peer_closed_cleanly = true;
+        }
+
         Ok(())
+    }
+
+    /// Returns true once the peer has sent a TLS close_notify alert.
+    ///
+    /// This is the only way to distinguish a complete stream from one truncated in
+    /// transit. A response body delimited solely by end-of-stream (no Content-Length,
+    /// no chunked encoding) must not be treated as complete unless this is true,
+    /// otherwise a relay can silently shorten a response by closing the connection.
+    #[wasm_bindgen]
+    pub fn received_close_notify(&self) -> bool {
+        self.peer_closed_cleanly
+    }
+
+    /// Sends a TLS close_notify alert, so the peer can likewise distinguish an orderly
+    /// shutdown from a truncated stream.
+    #[wasm_bindgen]
+    pub fn send_close_notify(&mut self) -> Result<(), JsValue> {
+        self.conn.send_close_notify();
+        self.flush_outgoing_records()
     }
 
     /// Returns true if the TLS handshake has completed and application traffic can flow.
