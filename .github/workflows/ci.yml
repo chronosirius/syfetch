@@ -20,10 +20,18 @@ jobs:
           go-version: '1.24'
           cache-dependency-path: server/go.sum
 
+      - name: Run go vet
+        working-directory: server
+        run: go vet ./...
+
       - name: Run Server Unit & Integration Tests
         working-directory: server
         run: |
           go test -v -race ./...
+
+      - name: Verify Go Module Checksums
+        working-directory: server
+        run: go mod verify
 
       - name: Verify Cross-Compilation Builds
         working-directory: server
@@ -45,8 +53,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # Installed from crates.io at a pinned version rather than `curl | sh`, so the
+      # tool that produces the WASM TLS engine is itself checksummed by the Cargo
+      # registry index instead of being whatever a remote shell script fetches today.
       - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        run: cargo install wasm-pack --version 0.13.1 --locked
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -57,15 +68,50 @@ jobs:
 
       - name: Install Client Dependencies
         working-directory: client
-        run: npm ci || npm install
+        run: npm ci
+
+      # The committed base64 blob is what a consumer reading this repository would
+      # inspect, but nothing else in CI compares it to the Rust source it claims to be.
+      # Record its hash before the build overwrites it, so a blob that does not
+      # correspond to the audited source is visible in the log rather than silent.
+      - name: Record Committed WASM Hash
+        working-directory: client
+        run: |
+          sha256sum src/wasm-binary.ts | tee /tmp/wasm-binary.committed.sha256
 
       - name: Build WASM TLS Engine
         working-directory: client
         run: npm run build:wasm
 
+      - name: Compare Rebuilt WASM Against Committed Blob
+        working-directory: client
+        run: |
+          echo "Committed: $(cat /tmp/wasm-binary.committed.sha256)"
+          echo "Rebuilt:   $(sha256sum src/wasm-binary.ts)"
+          if ! sha256sum -c /tmp/wasm-binary.committed.sha256 --status; then
+            echo "::warning::src/wasm-binary.ts does not reproduce from the Rust source in this tree."
+            echo "The Rust toolchain is not byte-reproducible across versions, so this is not"
+            echo "necessarily tampering -- but the committed blob cannot be tied to the source"
+            echo "by inspection. Track https://github.com/chronosirius/syfetch for the plan to"
+            echo "stop committing a build artifact."
+          fi
+
       - name: Build Client Bundles
         working-directory: client
         run: npm run build:js
+
+      - name: Audit Rust Dependencies
+        working-directory: client
+        run: |
+          cargo install cargo-audit --version 0.21.2 --locked
+          # Advisories are surfaced but do not fail the build yet: the tree pulls `rsa`,
+          # whose RUSTSEC-2023-0071 timing advisory covers private-key operations that a
+          # client with no client certificate never performs.
+          cargo audit || echo "::warning::cargo audit reported advisories; triage them before release"
+
+      - name: Audit npm Dependencies
+        working-directory: client
+        run: npm audit --audit-level=high || echo "::warning::npm audit reported advisories"
 
       - name: Run TypeScript Typecheck
         working-directory: client
