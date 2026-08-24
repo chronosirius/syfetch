@@ -1,28 +1,30 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as http from 'http';
-import * as net from 'net';
-import { WebSocketServer, WebSocket as WsWebSocket } from 'ws';
 import {
   syfetch,
   setDefaultProxyUrl,
   getDefaultProxyUrl,
   patchGlobalFetch,
   unpatchGlobalFetch,
+  clearProxyValidationCache,
   SyfetchConfigurationError,
   SyfetchResponseSizeLimitError,
 } from '../src/index.js';
+import { createMockProxyServer, type MockProxyInstance } from './mock_proxy_helper.js';
 
 describe('syfetch Client Library', () => {
   const originalEnv = process.env.SYFETCH_URL;
   const originalGlobal = (globalThis as any).SYFETCH_URL;
 
   beforeEach(() => {
+    clearProxyValidationCache();
     setDefaultProxyUrl(null);
     delete process.env.SYFETCH_URL;
     delete (globalThis as any).SYFETCH_URL;
   });
 
   afterEach(() => {
+    clearProxyValidationCache();
     setDefaultProxyUrl(null);
     if (originalEnv !== undefined) process.env.SYFETCH_URL = originalEnv;
     else delete process.env.SYFETCH_URL;
@@ -66,9 +68,8 @@ describe('syfetch Client Library', () => {
 
   describe('End-to-End Relay via Local Mock Proxy', () => {
     let httpServer: http.Server;
-    let wsServer: WebSocketServer;
+    let mockProxy: MockProxyInstance;
     let httpPort: number;
-    let wsPort: number;
 
     beforeEach(async () => {
       // 1. Target HTTP server
@@ -97,61 +98,17 @@ describe('syfetch Client Library', () => {
       await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
       httpPort = (httpServer.address() as any).port;
 
-      // 2. Blind WebSocket Relay Server
-      wsServer = new WebSocketServer({ port: 0 });
-      await new Promise<void>((resolve) => wsServer.on('listening', resolve));
-      wsPort = (wsServer.address() as any).port;
-
-      wsServer.on('connection', (ws, req) => {
-        const url = new URL(req.url || '', `http://${req.headers.host}`);
-        const target = url.searchParams.get('target');
-        if (!target) {
-          ws.close();
-          return;
-        }
-
-        const [host, portStr] = target.split(':');
-        const port = parseInt(portStr || '80', 10);
-
-        const earlyMsgs: Buffer[] = [];
-        let tcpConnected = false;
-
-        const tcpSocket = net.connect(port, host, () => {
-          tcpConnected = true;
-          for (const m of earlyMsgs) {
-            tcpSocket.write(m);
-          }
-          earlyMsgs.length = 0;
-        });
-
-        ws.on('message', (msg: any) => {
-          const buf = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
-          if (tcpConnected) {
-            tcpSocket.write(buf);
-          } else {
-            earlyMsgs.push(buf);
-          }
-        });
-
-        tcpSocket.on('data', (chunk: Buffer) => {
-          if (ws.readyState === WsWebSocket.OPEN) {
-            ws.send(chunk);
-          }
-        });
-
-        tcpSocket.on('error', () => ws.close());
-        tcpSocket.on('close', () => ws.close());
-        ws.on('close', () => tcpSocket.destroy());
-      });
+      // 2. Blind WebSocket Relay Server with /privacy metadata
+      mockProxy = await createMockProxyServer();
     });
 
     afterEach(async () => {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-      await new Promise<void>((resolve) => wsServer.close(() => resolve()));
+      await mockProxy.close();
     });
 
     it('performs HTTP GET request over WebSocket relay and parses JSON response', async () => {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       const res = await syfetch(`http://127.0.0.1:${httpPort}/hello`, {
         proxy: proxyUrl,
       });
@@ -167,7 +124,7 @@ describe('syfetch Client Library', () => {
     });
 
     it('streams chunked transfer encoding response correctly', async () => {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       const res = await syfetch(`http://127.0.0.1:${httpPort}/chunked`, {
         proxy: proxyUrl,
       });
@@ -178,7 +135,7 @@ describe('syfetch Client Library', () => {
     });
 
     it('enforces configurable maxResponseSize limit', async () => {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       const res = await syfetch(`http://127.0.0.1:${httpPort}/large`, {
         proxy: proxyUrl,
         maxResponseSize: 200, // 200 bytes limit on a 1000-byte response

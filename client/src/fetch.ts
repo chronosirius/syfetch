@@ -14,6 +14,7 @@ import {
   HttpProtocolError,
   SyfetchResponseSizeLimitError,
 } from './errors.js';
+import { validateProxyPrivacy } from './privacy.js';
 import { initWasm, initWasmSync, ensureWasmInitialized } from './wasm-loader.js';
 
 let defaultProxyUrl: string | null = null;
@@ -82,6 +83,9 @@ export async function syfetch(
 
   const proxyUrl = resolveProxyUrl(req.proxy);
   const token = req.token || defaultToken || undefined;
+
+  // Validate proxy transparency metadata (/privacy binary hash and source code URL)
+  await validateProxyPrivacy(proxyUrl);
 
   const tunnel = new BlindSocketTunnel({
     proxyUrl,
