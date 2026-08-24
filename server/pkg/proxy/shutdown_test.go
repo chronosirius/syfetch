@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -13,7 +14,7 @@ type mockTrackedConn struct {
 	target    string
 	connType  ConnectionType
 	startTime time.Time
-	closed    bool
+	closed    atomic.Bool
 }
 
 func (m *mockTrackedConn) ID() uint64           { return m.id }
@@ -22,7 +23,7 @@ func (m *mockTrackedConn) Target() string       { return m.target }
 func (m *mockTrackedConn) Type() ConnectionType { return m.connType }
 func (m *mockTrackedConn) StartTime() time.Time { return m.startTime }
 func (m *mockTrackedConn) Close(reason string) error {
-	m.closed = true
+	m.closed.Store(true)
 	return nil
 }
 
@@ -82,7 +83,15 @@ func TestGracefulShutdownDraining(t *testing.T) {
 		t.Fatalf("shutdown timed out waiting for drain")
 	}
 
-	if !mockConn.closed {
+	var wasClosed bool
+	for i := 0; i < 50; i++ {
+		if mockConn.closed.Load() {
+			wasClosed = true
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !wasClosed {
 		t.Errorf("expected mock connection to be closed by shutdown")
 	}
 }
