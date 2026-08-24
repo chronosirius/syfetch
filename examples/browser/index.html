@@ -36,7 +36,12 @@
     }
     .code-sample { background: #182234; border-left: 3px solid #38bdf8; padding: 12px; margin: 10px 0; border-radius: 4px; }
   </style>
-  <script src="../syfetch.js"></script>
+  <script src="../../client/dist/syfetch.browser.js"></script>
+  <script>
+    if (typeof syfetch === 'undefined') {
+      document.write('<script src="../../client/dist/syfetch.standalone.js"><\/script>');
+    }
+  </script>
 </head>
 <body>
   <div class="container">

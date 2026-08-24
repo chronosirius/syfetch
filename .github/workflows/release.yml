@@ -1,0 +1,131 @@
+name: Release & Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+  id-token: write # Required for npm OIDC provenance attestation
+
+jobs:
+  release-server:
+    name: Build & Release Server Binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: server/go.sum
+
+      - name: Set Release Version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "TAG=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "TAG=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cross-Compile Server Binaries
+        working-directory: server
+        run: |
+          mkdir -p dist
+          VERSION="${{ steps.version.outputs.TAG }}"
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+
+          echo "Compiling Windows amd64..."
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/syfetch-proxy-windows-amd64.exe ./cmd/syfetch-proxy
+
+          echo "Compiling Linux amd64..."
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/syfetch-proxy-linux-amd64 ./cmd/syfetch-proxy
+
+          echo "Compiling Linux arm64..."
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/syfetch-proxy-linux-arm64 ./cmd/syfetch-proxy
+
+          echo "Generating SHA256 Checksums..."
+          cd dist
+          sha256sum syfetch-proxy-* > checksums.sha256
+          cat checksums.sha256
+
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        if: github.event_name == 'release'
+        with:
+          files: |
+            server/dist/syfetch-proxy-windows-amd64.exe
+            server/dist/syfetch-proxy-linux-amd64
+            server/dist/syfetch-proxy-linux-arm64
+            server/dist/checksums.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-client:
+    name: Build & Publish Client to NPM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust & WASM Target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install Client Dependencies
+        working-directory: client
+        run: npm ci || npm install
+
+      - name: Build WASM TLS Engine
+        working-directory: client
+        run: npm run build:wasm
+
+      - name: Build Client Distribution Bundles
+        working-directory: client
+        run: npm run build:js
+
+      - name: Run Client Verification Tests
+        working-directory: client
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Verify SemVer Tag Matches package.json
+        working-directory: client
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          TAG_NAME="${{ github.event.release.tag_name || github.event.inputs.version }}"
+          CLEAN_TAG="${TAG_NAME#v}"
+          echo "Package Version: ${PKG_VERSION}"
+          echo "Release Tag: ${CLEAN_TAG}"
+          if [ "${PKG_VERSION}" != "${CLEAN_TAG}" ]; then
+            echo "Error: package.json version (${PKG_VERSION}) does not match tag (${CLEAN_TAG})"
+            exit 1
+          fi
+
+      - name: Publish to NPM with Provenance
+        working-directory: client
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

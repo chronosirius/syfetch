@@ -1,6 +1,6 @@
 # 🛡️ syfetch: Privacy-Preserving Blind CORS Proxy (Zero-Knowledge / E2EE)
 
-A high-performance, privacy-preserving proxy server designed to **bypass browser CORS restrictions** while **strictly preserving zero-knowledge privacy and end-to-end encryption**.
+A high-performance, privacy-preserving proxy server and client library designed to **bypass browser CORS restrictions** while **strictly preserving zero-knowledge privacy and end-to-end encryption**.
 
 ---
 
@@ -14,7 +14,7 @@ Web browsers prevent web apps from directly fetching data from external services
 ### How is your privacy protected?
 Unlike traditional web proxies that read your logins, passwords, and data in plaintext:
 - **Zero Visibility**: syfetch operates as a **blind pipe** (a Layer 4 byte relay).
-- **Direct Encryption**: Your web browser negotiates encryption (TLS/HTTPS) **directly** with the destination server through the tunnel.
+- **Direct Encryption**: Your web browser negotiates encryption (TLS 1.3 / 1.2) **directly** with the destination server through the tunnel using a pure-Rust TLS engine compiled to WebAssembly (`wasm32-unknown-unknown`).
 - **No Password Exposure**: The proxy only carries encrypted binary packets (ciphertext). The proxy operator, server host, and network observers **cannot view your password, token, student records, or API contents**.
 - **No Data Logging**: syfetch never inspects, parses, or logs payload contents.
 
@@ -24,144 +24,166 @@ Unlike traditional web proxies that read your logins, passwords, and data in pla
 
 | Security & Privacy Feature | Standard CORS Proxy (e.g. `cors-anywhere`) | **syfetch Blind CORS Proxy** |
 | :--- | :--- | :--- |
-| **TLS / HTTPS Termination** | Decrypted at the proxy server | **Encrypted directly on your device** |
+| **TLS / HTTPS Termination** | Decrypted at the proxy server | **Encrypted directly on your device via WASM TLS** |
 | **Proxy Visibility** | Plaintext passwords, tokens, cookies, & data | **Zero visibility** (opaque binary ciphertext only) |
 | **Man-in-the-Middle (MITM) Risk** | **High** (Proxy operator can read or modify data) | **Cryptographically impossible** |
-| **Certificate Verification** | Done by proxy (client must trust proxy) | **Done directly by client** against destination CA |
+| **Certificate Verification** | Done by proxy (client must trust proxy) | **Done directly by client** with Mozilla root store (`webpki-roots`) |
 | **CORS Bypassing** | Yes | **Yes** (Permissive CORS headers on tunnel endpoints) |
 
 ---
 
-## 📋 Privacy & Consent Checkmark API (`/privacy`)
+## 🏛️ Repository Architecture
 
-Every `syfetch` server provides a `/privacy` endpoint returning structured JSON metadata about its privacy guarantees and whether connecting applications should display a consent checkmark.
+The repository is cleanly structured into modular directories:
 
-### Endpoint: `GET /privacy`
-```json
-{
-  "status": "ok",
-  "name": "syfetch",
-  "version": "1.0.0",
-  "privacy": {
-    "type": "blind-proxy",
-    "description": "syfetch operates as a blind Layer 4 byte relay. The TLS handshake and encryption are performed directly on your device, ensuring zero visibility into passwords, headers, or request contents.",
-    "zeroKnowledge": true,
-    "logsRequests": false,
-    "tlsTermination": "client",
-    "requiresConsentCheckmark": true,
-    "consentCheckmarkText": "I understand that traffic through this blind proxy is encrypted directly on my device and the proxy operator has zero visibility into my credentials or data."
-  }
-}
 ```
-
-### Self-Hosters & Custom Deployments
-When self-hosting `syfetch` for private usage, operators can disable the consent checkmark requirement with `-require-consent=false`. Connecting applications (such as GradeCompass) will query `/privacy` and dynamically omit the second checkmark.
+syfetch/
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                          # Continuous Integration (Server tests + cross-compilation, Client WASM + tests)
+│       └── release.yml                     # Multi-Platform Go Releases (Win/Linux/ARM64) & NPM Provenance Publishing
+├── server/                                 # Go Blind Layer 4 Relay Proxy Backend
+│   ├── cmd/syfetch-proxy/main.go           # Server entrypoint with TOML & CLI flag support
+│   ├── pkg/proxy/                          # Core proxy package (SSRF zero-TOCTOU, auth, rate limiting, sync.Pool)
+│   ├── syfetch.toml.example                # Documented configuration template
+│   ├── go.mod / go.sum
+│   └── README.md
+├── client/                                 # TypeScript / Rust WebAssembly Client Package
+│   ├── crates/syfetch-wasm-tls/            # Rustls 0.23 WASM TLS engine with Mozilla root certificates
+│   ├── src/                                # Modular TypeScript fetch engine & stream reader
+│   ├── test/                               # Adversarial & certificate validation test suites
+│   ├── dist/                               # Dual-target distribution bundles (ESM, CJS, DTS, Browser IIFE)
+│   ├── package.json / tsup.config.ts
+│   └── README.md
+└── examples/                               # Standalone Demos and Multi-Language Clients
+    ├── browser/
+    │   ├── index.html                      # Interactive drop-in fetch tester UI
+    │   └── browser_demo.html               # Visual E2EE architecture demo UI
+    ├── go/syfetch.go                       # Standalone Go CLI client
+    └── python/syfetch.py                   # Standalone Python CLI client
+```
 
 ---
 
-## 🚀 Quickstart & Server Configuration
+## 🚀 Server Quickstart & Configuration
 
 ### 1. Build and Run
 ```bash
-# Build the binary
-go build -o syfetch-proxy main.go
+# Navigate to server directory
+cd server
 
-# Start with default settings (port 8080)
-./syfetch-proxy -port 8080
+# Build the proxy server binary
+go build -trimpath -ldflags="-s -w" -o dist/syfetch-proxy ./cmd/syfetch-proxy
+
+# Run with structured TOML configuration
+./dist/syfetch-proxy -config syfetch.toml.example
+
+# Or run with CLI flags
+./dist/syfetch-proxy -port 8080 -host 0.0.0.0
 ```
 
-### 2. Command-Line Options
-```text
-  -port int
-        Port for the blind proxy server to listen on (default 8080)
-  -host string
-        Host address to bind to (default "0.0.0.0")
-  -require-consent
-        Require connecting applications to display a privacy consent checkmark (default true)
-  -consent-text string
-        Consent text for integrating applications to display
-  -privacy-description string
-        Privacy description returned by /privacy
-  -allow-private-ips
-        Allow connections to private / loopback IPs (useful for local dev; default false)
-  -allow-private-network
-        Send Access-Control-Allow-Private-Network: true to allow public web apps to connect to localhost / private network proxies (Private Network Access / PNA; default false)
-  -allowed-ports string
-        Comma-separated list of allowed upstream ports (default "443,8443,80,8080")
-  -dial-timeout int
-        Upstream connection timeout in seconds (default 10)
-  -idle-timeout int
-        Connection idle timeout in seconds (default 60)
-```
+### 2. Structured TOML Configuration (`syfetch.toml`)
+```toml
+[server]
+host = "0.0.0.0"
+port = 8080
+dial_timeout_seconds = 10
+idle_timeout_seconds = 60
+shutdown_timeout_seconds = 15
+allow_private_network = true
+max_connections = 1000
+max_connections_per_ip = 50
 
----
+[security]
+allow_private_ips = false
+allow_all_ports = true
+allowed_ports = [80, 443, 8443, 8080]
 
-## 🏗️ Technical Architecture & Protocol Flow (For Developers)
+[auth]
+enabled = false
+allowed_tokens = ["secret-token-1"]
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Client as Client / Browser (E2EE Engine)
-    participant Proxy as syfetch Blind Proxy (L4 Relay)
-    participant Target as Upstream Target (e.g. api.example.com:443)
-
-    Note over Client,Proxy: 1. Tunnel Establishment (CORS Bypassed)
-    Client->>Proxy: WebSocket / HTTP Stream Connect (?target=api.example.com:443)
-    Proxy->>Target: Raw TCP Dial (api.example.com:443)
-    Proxy-->>Client: Tunnel Ready (200 OK / 101 Switching Protocols)
-
-    Note over Client,Target: 2. End-to-End TLS Handshake (Proxy Cannot MITM)
-    Client->>Proxy: TLS ClientHello (Binary: 0x16 0x03 0x03...)
-    Proxy->>Target: Blind Byte Relay
-    Target->>Proxy: TLS ServerHello + Certificate + Key Exchange
-    Proxy->>Client: Blind Byte Relay
-    Client->>Target: TLS Key Exchange & Verification (Direct E2EE Session)
-
-    Note over Client,Target: 3. Encrypted Application Data
-    Client->>Target: Encrypted HTTP/1.1 or HTTP/2 Request
-    Target-->>Client: Encrypted Response Payload
-    Note over Proxy: Proxy only saw encrypted bytes (0x17 0x03 0x03...)
-```
-
-### Protocol Details:
-- **WebSocket Tunnel (`/ws?target=host:port`)**: Full-duplex binary WebSocket stream.
-- **Raw Stream Tunnel (`/raw?target=host:port`)**: Upgraded HTTP bidirectional chunked stream.
-- **CONNECT Method**: Standard HTTP forward proxy `CONNECT` method.
-- **SSRF Defense Engine**: Automatically validates target hostnames and blocks loopback (`127.0.0.1`, `::1`), private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and cloud metadata (`169.254.169.254`) unless `-allow-private-ips` is explicitly set.
-
----
-
-## 💻 Client Integration
-
-### JavaScript / Browser Client (`syfetch.js`)
-`syfetch` acts as a drop-in replacement for standard `fetch()`:
-
-```javascript
-import { syfetch } from './syfetch.js';
-
-// Perform an end-to-end encrypted request through the blind proxy
-const response = await syfetch('https://ca-pleas-psv.edupoint.com/PXP2_Login_Student.aspx', {
-    method: 'GET'
-}, 'ws://localhost:8080/ws');
-
-const html = await response.text();
-```
-
-### Python E2EE Client (`client/syfetch.py`)
-```bash
-python3 client/syfetch.py https://cloudflare.com/cdn-cgi/trace --proxy-port 8080
-```
-
-### Go E2EE Client (`client/syfetch.go`)
-```bash
-go run client/syfetch.go -url https://cloudflare.com/cdn-cgi/trace -proxy ws://127.0.0.1:8080/ws
+[rate_limit]
+enabled = true
+requests_per_minute = 120.0
+burst = 30
 ```
 
 ---
 
-## 🧪 Running Automated Tests
+## 💻 Client Integration & Usage
 
+### 1. Install via NPM
 ```bash
-go test -v ./...
+npm install syfetch
 ```
-All unit and integration tests verify CORS headers, SSRF protections, `/privacy` endpoint metadata, and end-to-end encrypted tunnels.
+
+### 2. Drop-in `syfetch()` Usage
+```typescript
+import { syfetch } from 'syfetch';
+
+const response = await syfetch('https://api.github.com/zen', {
+  method: 'GET',
+  headers: { 'User-Agent': 'my-app' },
+  proxy: 'ws://localhost:8080/ws',
+});
+
+console.log('Status:', response.status);
+console.log('Decrypted TLS Version:', response.tlsVersion);
+const text = await response.text();
+console.log('Body:', text);
+```
+
+### 3. Standalone Browser Distribution
+```html
+<!-- Load compiled browser bundle -->
+<script src="https://unpkg.com/syfetch/dist/syfetch.browser.js"></script>
+<script>
+  window.SYFETCH_URL = "ws://localhost:8080/ws";
+
+  syfetch("https://cloudflare.com/cdn-cgi/trace")
+    .then(res => res.text())
+    .then(data => console.log(data));
+</script>
+```
+
+---
+
+## 🔄 Multi-Platform CI/CD & Release Automation
+
+`syfetch` includes automated GitHub Actions workflows:
+
+- **CI (`.github/workflows/ci.yml`)**:
+  - Validates Go 1.24/1.26 server tests (`go test -v -race ./...`) and cross-compilation.
+  - Builds Rust WASM TLS crate, compiles dual client bundles, runs TypeScript typecheck, and executes vitest test matrix.
+- **Release (`.github/workflows/release.yml`)**:
+  - Automatically cross-compiles Go server binaries:
+    - `syfetch-proxy-windows-amd64.exe`
+    - `syfetch-proxy-linux-amd64`
+    - `syfetch-proxy-linux-arm64`
+  - Generates `checksums.sha256` SHA-256 digest manifest.
+  - Uploads compiled binaries and checksums to GitHub Release assets.
+  - Verifies SemVer tag match and publishes `syfetch` package to npm with cryptographic provenance attestation (`--provenance`).
+
+---
+
+## 🧪 Testing
+
+### Server Test Suite
+```bash
+cd server
+go test -v -race ./...
+```
+
+### Client Test Suite
+```bash
+cd client
+npm run typecheck
+npm test
+```
+
+---
+
+## 📄 License
+
+MIT License. Copyright (c) 2026 chronosirius.

@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-server:
+    name: Go Server Tests & Cross-Compile Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: server/go.sum
+
+      - name: Run Server Unit & Integration Tests
+        working-directory: server
+        run: |
+          go test -v -race ./...
+
+      - name: Verify Cross-Compilation Builds
+        working-directory: server
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/syfetch-proxy-windows-amd64.exe ./cmd/syfetch-proxy
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/syfetch-proxy-linux-amd64 ./cmd/syfetch-proxy
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/syfetch-proxy-linux-arm64 ./cmd/syfetch-proxy
+
+  test-client:
+    name: Client WASM & JS Library Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust & WASM Target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install Client Dependencies
+        working-directory: client
+        run: npm ci || npm install
+
+      - name: Build WASM TLS Engine
+        working-directory: client
+        run: npm run build:wasm
+
+      - name: Build Client Bundles
+        working-directory: client
+        run: npm run build:js
+
+      - name: Run TypeScript Typecheck
+        working-directory: client
+        run: npm run typecheck
+
+      - name: Run Client Tests
+        working-directory: client
+        run: npm test
