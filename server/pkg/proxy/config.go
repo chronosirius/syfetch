@@ -33,6 +33,14 @@ type ServerConfig struct {
 	ShutdownGracePeriodSec int    `toml:"shutdown_grace_period_sec"`
 	AllowPrivateNetwork    bool   `toml:"allow_private_network"`
 	TrustForwardedHeaders  bool   `toml:"trust_forwarded_headers"`
+	// TrustedProxyCIDRs restricts which immediate peers may set X-Forwarded-For,
+	// X-Real-IP, or Forwarded. Empty means the conventional loopback and private ranges.
+	// Set it to ["0.0.0.0/0", "::/0"] only if every path to this server passes through a
+	// proxy that overwrites those headers.
+	TrustedProxyCIDRs []string `toml:"trusted_proxy_cidrs"`
+	// ReadHeaderTimeoutSec bounds how long a peer may take to send a complete request
+	// header block. Without it a stalled peer pins a file descriptor indefinitely.
+	ReadHeaderTimeoutSec int `toml:"read_header_timeout_sec"`
 }
 
 // SecurityConfig defines SSRF defenses, allowed ports, and custom blocked CIDR ranges.
@@ -120,6 +128,8 @@ func DefaultConfig() Config {
 			ShutdownGracePeriodSec: 5,
 			AllowPrivateNetwork:    false,
 			TrustForwardedHeaders:  false,
+			TrustedProxyCIDRs:      nil,
+			ReadHeaderTimeoutSec:   10,
 		},
 		Security: SecurityConfig{
 			AllowPrivateIPs: false,
@@ -195,6 +205,14 @@ func (c *Config) Validate() error {
 	if c.Server.ShutdownGracePeriodSec < 0 {
 		return fmt.Errorf("server.shutdown_grace_period_sec cannot be negative, got %d", c.Server.ShutdownGracePeriodSec)
 	}
+	if c.Server.ReadHeaderTimeoutSec < 0 {
+		return fmt.Errorf("server.read_header_timeout_sec cannot be negative, got %d", c.Server.ReadHeaderTimeoutSec)
+	}
+	for _, cidr := range c.Server.TrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return fmt.Errorf("server.trusted_proxy_cidrs contains invalid CIDR %q: %w", cidr, err)
+		}
+	}
 
 	// Validate Security
 	if !c.Security.AllowAllPorts {
@@ -245,11 +263,9 @@ func (c *Config) Validate() error {
 
 // BuildSecurityPolicy creates a runtime SecurityPolicy from the configuration.
 func (c *Config) BuildSecurityPolicy() (*SecurityPolicy, error) {
-	allowedPorts := make(map[int]bool)
-	if !c.Security.AllowAllPorts && len(c.Security.AllowedPorts) > 0 {
-		for _, p := range c.Security.AllowedPorts {
-			allowedPorts[p] = true
-		}
+	allowedPorts := make(map[int]bool, len(c.Security.AllowedPorts))
+	for _, p := range c.Security.AllowedPorts {
+		allowedPorts[p] = true
 	}
 
 	var customBlocked []netip.Prefix
@@ -264,6 +280,7 @@ func (c *Config) BuildSecurityPolicy() (*SecurityPolicy, error) {
 	return &SecurityPolicy{
 		AllowPrivateIPs: c.Security.AllowPrivateIPs,
 		AllowedPorts:    allowedPorts,
+		AllowAllPorts:   c.Security.AllowAllPorts,
 		CustomBlocked:   customBlocked,
 	}, nil
 }
@@ -298,6 +315,34 @@ func (c *Config) BuildRateLimiter() *TokenBucketLimiter {
 // BuildConnectionTracker creates the connection tracker with configured limits.
 func (c *Config) BuildConnectionTracker() *ConnectionTracker {
 	return NewConnectionTracker(c.Server.MaxConnections, c.Server.MaxConnectionsPerIP)
+}
+
+// BuildTrustedProxies resolves the prefixes whose forwarded headers are honoured.
+// Returns nil when forwarded headers are not trusted at all.
+func (c *Config) BuildTrustedProxies() ([]netip.Prefix, error) {
+	if !c.Server.TrustForwardedHeaders {
+		return nil, nil
+	}
+	if len(c.Server.TrustedProxyCIDRs) == 0 {
+		return DefaultTrustedProxies, nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(c.Server.TrustedProxyCIDRs))
+	for _, cidr := range c.Server.TrustedProxyCIDRs {
+		pfx, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", cidr, err)
+		}
+		prefixes = append(prefixes, pfx)
+	}
+	return prefixes, nil
+}
+
+// ReadHeaderTimeout returns the bound on how long a peer may take to send request headers.
+func (c *Config) ReadHeaderTimeout() time.Duration {
+	if c.Server.ReadHeaderTimeoutSec <= 0 {
+		return 10 * time.Second
+	}
+	return time.Duration(c.Server.ReadHeaderTimeoutSec) * time.Second
 }
 
 // DialTimeout returns the time.Duration for upstream dialing.

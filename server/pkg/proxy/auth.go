@@ -124,8 +124,15 @@ func (v *OriginValidator) IsOriginAllowed(origin string) bool {
 		return false
 	}
 	reqHost := reqURL.Hostname()
-	reqPort := reqURL.Port()
-	reqScheme := reqURL.Scheme
+	reqScheme := strings.ToLower(reqURL.Scheme)
+	reqPort := effectivePort(reqScheme, reqURL.Port())
+
+	// An Origin is scheme://host[:port] and nothing else. Anything with a path, query,
+	// fragment, or userinfo is not a serialised origin and must not match.
+	if reqHost == "" || reqScheme == "" || reqURL.Path != "" ||
+		reqURL.RawQuery != "" || reqURL.Fragment != "" || reqURL.User != nil {
+		return false
+	}
 
 	for _, pattern := range v.AllowedOrigins {
 		if pattern == "*" {
@@ -137,8 +144,10 @@ func (v *OriginValidator) IsOriginAllowed(origin string) bool {
 
 		patURL, err := url.Parse(pattern)
 		if err != nil || patURL.Host == "" {
-			// Pattern might be a raw host pattern like "*.example.com" or "app.example.com"
-			if matchHostPattern(pattern, reqHost) {
+			// A bare host pattern such as "*.example.com" or "app.example.com". Only
+			// https is inferred: a pattern with no scheme must not silently admit a
+			// downgraded http origin.
+			if reqScheme == "https" && matchHostPattern(pattern, reqHost) {
 				return true
 			}
 			continue
@@ -151,7 +160,9 @@ func (v *OriginValidator) IsOriginAllowed(origin string) bool {
 		patHost := patURL.Hostname()
 		patPort := patURL.Port()
 
-		if patPort != "" && patPort != "*" && patPort != reqPort {
+		// An absent pattern port binds to the scheme's default port, so
+		// "https://app.example.com" does not match the same host on port 8443.
+		if patPort != "*" && effectivePort(strings.ToLower(patURL.Scheme), patPort) != reqPort {
 			continue
 		}
 
@@ -161,6 +172,21 @@ func (v *OriginValidator) IsOriginAllowed(origin string) bool {
 	}
 
 	return false
+}
+
+// effectivePort resolves an omitted port to the scheme's default.
+func effectivePort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	switch scheme {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	default:
+		return ""
+	}
 }
 
 func matchHostPattern(pattern, host string) bool {

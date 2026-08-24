@@ -88,7 +88,7 @@ func TestE2EETLSTunnelWebSocket(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
-			AllowedPorts:    map[int]bool{},
+			AllowAllPorts:   true, // ephemeral test ports
 		},
 		Tracker: NewConnectionTracker(100, 10),
 	})
@@ -167,7 +167,7 @@ func TestE2EETLSTunnelRawStream(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
-			AllowedPorts:    map[int]bool{},
+			AllowAllPorts:   true, // ephemeral test ports
 		},
 		Tracker: NewConnectionTracker(100, 10),
 	})
@@ -254,7 +254,7 @@ func TestE2EETLSTunnelCONNECT(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
-			AllowedPorts:    map[int]bool{},
+			AllowAllPorts:   true, // ephemeral test ports
 		},
 		Tracker: NewConnectionTracker(100, 10),
 	})
@@ -338,7 +338,7 @@ func TestWebSocketReadLimitEnforced(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
-			AllowedPorts:    map[int]bool{},
+			AllowAllPorts:   true, // ephemeral test ports
 		},
 		ReadLimitBytes: 4096, // 4KB limit
 	})

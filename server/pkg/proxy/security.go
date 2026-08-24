@@ -28,8 +28,11 @@ var DefaultBlockedIPv4Prefixes = []netip.Prefix{
 	netip.MustParsePrefix("172.16.0.0/12"),      // Private-Use (RFC 1918)
 	netip.MustParsePrefix("192.0.0.0/24"),       // IETF Protocol Assignments (RFC 6890)
 	netip.MustParsePrefix("192.0.2.0/24"),       // TEST-NET-1 Documentation (RFC 5737)
+	netip.MustParsePrefix("192.31.196.0/24"),    // AS112-v4 Redirection (RFC 7535)
+	netip.MustParsePrefix("192.52.193.0/24"),    // AMT (RFC 7450)
 	netip.MustParsePrefix("192.88.99.0/24"),     // 6to4 Relay Anycast (RFC 7526)
 	netip.MustParsePrefix("192.168.0.0/16"),     // Private-Use (RFC 1918)
+	netip.MustParsePrefix("192.175.48.0/24"),    // Direct Delegation AS112 (RFC 7534)
 	netip.MustParsePrefix("198.18.0.0/15"),      // Benchmarking / Device Benchmark (RFC 2544, RFC 6815)
 	netip.MustParsePrefix("198.51.100.0/24"),    // TEST-NET-2 Documentation (RFC 5737)
 	netip.MustParsePrefix("203.0.113.0/24"),     // TEST-NET-3 Documentation (RFC 5737)
@@ -41,18 +44,20 @@ var DefaultBlockedIPv4Prefixes = []netip.Prefix{
 // DefaultBlockedIPv6Prefixes contains all IANA reserved, private, loopback, link-local,
 // documentation, benchmarking, transition, and multicast IPv6 ranges.
 var DefaultBlockedIPv6Prefixes = []netip.Prefix{
-	netip.MustParsePrefix("::/128"),          // Unspecified (RFC 4291)
-	netip.MustParsePrefix("::1/128"),         // Loopback (RFC 4291)
-	netip.MustParsePrefix("::ffff:0:0/96"),   // IPv4-mapped IPv6 (RFC 4291)
-	netip.MustParsePrefix("64:ff9b::/96"),    // IPv4/IPv6 Translation Well-Known Prefix (RFC 6052)
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // Local-Use IPv4/IPv6 Translation Prefix (RFC 8215)
-	netip.MustParsePrefix("100::/64"),        // Discard-Only Prefix (RFC 6666)
-	netip.MustParsePrefix("2001::/23"),       // IETF Protocol Assignments (RFC 2928)
-	netip.MustParsePrefix("2001:db8::/32"),   // Documentation Prefix (RFC 3849)
-	netip.MustParsePrefix("2002::/16"),       // 6to4 Transition (RFC 3056)
-	netip.MustParsePrefix("fc00::/7"),        // Unique Local Address / ULA (RFC 4193)
-	netip.MustParsePrefix("fe80::/10"),       // Link-Local Unicast (RFC 4291)
-	netip.MustParsePrefix("ff00::/8"),        // Multicast (RFC 4291)
+	netip.MustParsePrefix("::/96"),          // Unspecified, loopback and IPv4-compatible (RFC 4291 s2.5.5.1)
+	netip.MustParsePrefix("::ffff:0:0/96"),  // IPv4-mapped IPv6 (RFC 4291)
+	netip.MustParsePrefix("64:ff9b::/96"),   // IPv4/IPv6 Translation Well-Known Prefix (RFC 6052)
+	netip.MustParsePrefix("64:ff9b:1::/48"), // Local-Use IPv4/IPv6 Translation Prefix (RFC 8215)
+	netip.MustParsePrefix("100::/64"),       // Discard-Only Prefix (RFC 6666)
+	netip.MustParsePrefix("2001::/23"),      // IETF Protocol Assignments (RFC 2928)
+	netip.MustParsePrefix("2001:db8::/32"),  // Documentation Prefix (RFC 3849)
+	netip.MustParsePrefix("2002::/16"),      // 6to4 Transition (RFC 3056)
+	netip.MustParsePrefix("3fff::/20"),      // Documentation Prefix (RFC 9637)
+	netip.MustParsePrefix("5f00::/16"),      // Segment Routing SIDs (RFC 9602)
+	netip.MustParsePrefix("fc00::/7"),       // Unique Local Address / ULA (RFC 4193)
+	netip.MustParsePrefix("fe80::/10"),      // Link-Local Unicast (RFC 4291)
+	netip.MustParsePrefix("fec0::/10"),      // Site-Local, deprecated but still routed (RFC 3879)
+	netip.MustParsePrefix("ff00::/8"),       // Multicast (RFC 4291)
 }
 
 // ResolvedTarget holds the validated target metadata and pre-resolved IP dial address.
@@ -67,9 +72,13 @@ type ResolvedTarget struct {
 // SecurityPolicy defines the SSRF and port restriction policy for the proxy.
 type SecurityPolicy struct {
 	AllowPrivateIPs bool
-	AllowedPorts    map[int]bool
-	CustomBlocked   []netip.Prefix
-	Resolver        *net.Resolver
+	// AllowedPorts is the port allowlist. An empty or nil list denies every port unless
+	// AllowAllPorts is set. Waiving the allowlist must be stated explicitly so that an
+	// accidental `allowed_ports = []` fails closed rather than open.
+	AllowedPorts  map[int]bool
+	AllowAllPorts bool
+	CustomBlocked []netip.Prefix
+	Resolver      *net.Resolver
 }
 
 // DefaultSecurityPolicy returns a safe default policy preventing SSRF attacks.
@@ -122,15 +131,12 @@ func IsBlockedIP(addr netip.Addr) bool {
 }
 
 // IsIPBlocked checks if addr is restricted under the specific security policy.
+//
+// An operator-supplied CustomBlocked list is always honoured. AllowPrivateIPs only
+// waives the built-in default tables, because an explicit denylist entry is a deliberate
+// statement that should not be cancelled by a convenience flag aimed at local
+// development.
 func (p *SecurityPolicy) IsIPBlocked(addr netip.Addr) bool {
-	if p != nil && p.AllowPrivateIPs {
-		return false
-	}
-
-	if IsBlockedIP(addr) {
-		return true
-	}
-
 	if p != nil && len(p.CustomBlocked) > 0 {
 		unmapped := addr.Unmap()
 		for _, prefix := range p.CustomBlocked {
@@ -140,7 +146,11 @@ func (p *SecurityPolicy) IsIPBlocked(addr netip.Addr) bool {
 		}
 	}
 
-	return false
+	if p != nil && p.AllowPrivateIPs {
+		return false
+	}
+
+	return IsBlockedIP(addr)
 }
 
 // parseHostPort splits and normalizes host and port from target string.
@@ -193,12 +203,30 @@ func parseHostPort(target string) (string, int, error) {
 		return "", 0, ErrInvalidTarget
 	}
 
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 || port > 65535 {
-		return "", 0, ErrInvalidTarget
+	port, err := parsePort(portStr)
+	if err != nil {
+		return "", 0, err
 	}
 
 	return cleanHost, port, nil
+}
+
+// parsePort accepts only RFC 3986 `port = *DIGIT`: no sign, no whitespace, no
+// alternative bases. strconv.Atoi is too permissive for a value that gates an allowlist.
+func parsePort(s string) (int, error) {
+	if s == "" || len(s) > 5 {
+		return 0, ErrInvalidTarget
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, ErrInvalidTarget
+		}
+	}
+	port, err := strconv.Atoi(s)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, ErrInvalidTarget
+	}
+	return port, nil
 }
 
 // ValidateAndResolveTarget resolves the target hostname exactly once, validates all
@@ -214,11 +242,12 @@ func ValidateAndResolveTarget(ctx context.Context, target string, policy *Securi
 		return nil, err
 	}
 
-	if len(policy.AllowedPorts) > 0 && !policy.AllowedPorts[port] {
+	if !policy.AllowAllPorts && !policy.AllowedPorts[port] {
 		return nil, fmt.Errorf("%w: port %d is not allowed", ErrDisallowedPort, port)
 	}
 
 	var allIPs []netip.Addr
+	literal := true
 
 	if parsedIP, err := netip.ParseAddr(host); err == nil {
 		allIPs = []netip.Addr{parsedIP}
@@ -236,12 +265,21 @@ func ValidateAndResolveTarget(ctx context.Context, target string, policy *Securi
 			return nil, fmt.Errorf("%w: host %q", ErrEmptyResolvedIPs, host)
 		}
 		allIPs = resolvedIPs
+		literal = false
 	}
 
 	for _, ip := range allIPs {
-		if policy.IsIPBlocked(ip) {
-			return nil, fmt.Errorf("%w: %s resolves to restricted IP %s", ErrDisallowedTarget, host, ip.String())
+		if !policy.IsIPBlocked(ip) {
+			continue
 		}
+		// When the caller supplied a literal they already know the address, so naming it
+		// costs nothing and helps debugging. When the address came from the operator's
+		// own resolver, echoing it turns the proxy into a DNS oracle for the operator's
+		// internal network, so the reason is withheld.
+		if literal {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedTarget, ip.String())
+		}
+		return nil, fmt.Errorf("%w: host %q", ErrDisallowedTarget, host)
 	}
 
 	selectedIP := allIPs[0].Unmap()

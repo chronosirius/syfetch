@@ -211,13 +211,14 @@ func TestAuditIPv6RateLimitBypass(t *testing.T) {
 // TestAuditRateLimiterUnboundedGrowth shows the bucket map has no cap, so attacker-chosen
 // keys grow it without bound between cleanup sweeps.
 func TestAuditRateLimiterUnboundedGrowth(t *testing.T) {
-	const maxReasonableBuckets = 100_000
+	maxReasonableBuckets := DefaultMaxBuckets
 
 	limiter := NewTokenBucketLimiter(10, 10, time.Hour) // sweep far in the future
 	defer limiter.Close()
 
-	for i := 0; i < 250_000; i++ {
-		limiter.Allow(fmt.Sprintf("2001:db8::%x", i))
+	// Vary the /64, so prefix normalisation does not collapse these onto one key.
+	for i := 0; i < 5*DefaultMaxBuckets; i++ {
+		limiter.Allow(fmt.Sprintf("2001:db8:%x:%x::1", i>>16, i&0xffff))
 	}
 
 	limiter.mu.RLock()
@@ -231,19 +232,40 @@ func TestAuditRateLimiterUnboundedGrowth(t *testing.T) {
 	}
 }
 
-// TestAuditForwardedHeaderSpoofing pins the documented dangerous behaviour: with
-// trust_forwarded_headers on there is no trusted-proxy allowlist, so the header is taken
-// from any peer.
+// TestAuditForwardedHeaderSpoofing checks that forwarded headers are honoured only when
+// the immediate peer is itself a trusted proxy.
 func TestAuditForwardedHeaderSpoofing(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/ws?target=example.com:443", nil)
-	r.RemoteAddr = "203.0.113.9:51000"
-	r.Header.Set("X-Forwarded-For", "198.51.100.1")
+	t.Run("untrusted peer cannot forge its identity", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/ws?target=example.com:443", nil)
+		r.RemoteAddr = "203.0.113.9:51000" // a public peer, not a reverse proxy
+		r.Header.Set("X-Forwarded-For", "198.51.100.1")
 
-	if got := ExtractClientIP(r, true); got != "203.0.113.9" {
-		t.Errorf("ExtractClientIP trusted X-Forwarded-For from an unverified peer "+
-			"(got %q, peer is 203.0.113.9); the header should only be honoured when the "+
-			"peer address is in a configured trusted-proxy list", got)
-	}
+		if got := ExtractClientIPTrusted(r, DefaultTrustedProxies); got != "203.0.113.9" {
+			t.Errorf("X-Forwarded-For was trusted from an unverified peer (got %q, peer "+
+				"is 203.0.113.9); a directly reachable client could mint a fresh identity "+
+				"per request and evade both the rate limiter and the per-IP cap", got)
+		}
+	})
+
+	t.Run("trusted peer is honoured", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/ws?target=example.com:443", nil)
+		r.RemoteAddr = "10.0.0.2:51000" // the reverse proxy
+		r.Header.Set("X-Forwarded-For", "198.51.100.1, 10.0.0.2")
+
+		if got := ExtractClientIPTrusted(r, DefaultTrustedProxies); got != "198.51.100.1" {
+			t.Errorf("got %q, want the left-most X-Forwarded-For entry", got)
+		}
+	})
+
+	t.Run("no trusted proxies means the peer address always wins", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/ws", nil)
+		r.RemoteAddr = "10.0.0.2:51000"
+		r.Header.Set("X-Forwarded-For", "198.51.100.1")
+
+		if got := ExtractClientIPTrusted(r, nil); got != "10.0.0.2" {
+			t.Errorf("got %q, want the TCP peer address", got)
+		}
+	})
 }
 
 // TestAuditForwardedHeaderRFC7239 shows the RFC 7239 `Forwarded` header is not parsed,
@@ -408,12 +430,15 @@ func TestAuditSlowlorisHeaderTimeout(t *testing.T) {
 		Logger:  quietLogger(),
 	})
 
-	// Exactly the server main.go builds.
+	// Exactly the server cmd/syfetch-proxy builds, including its header timeout.
+	cfg := DefaultConfig()
+	cfg.Server.ReadHeaderTimeoutSec = 1
 	httpSrv := &http.Server{
-		Handler:      srv,
-		ReadTimeout:  0,
-		WriteTimeout: 0,
-		IdleTimeout:  60 * time.Second,
+		Handler:           srv,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
+		ReadTimeout:       0,
+		WriteTimeout:      0,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -477,7 +502,7 @@ func TestAuditRawTunnelDropsPipelinedBytes(t *testing.T) {
 
 	policy := DefaultSecurityPolicy()
 	policy.AllowPrivateIPs = true
-	policy.AllowedPorts = nil
+	policy.AllowAllPorts = true
 
 	srv := NewProxyServer(ProxyServerConfig{
 		Policy:  policy,
@@ -677,7 +702,7 @@ func TestAuditWebSocketDialsBeforeUpgrade(t *testing.T) {
 
 	policy := DefaultSecurityPolicy()
 	policy.AllowPrivateIPs = true
-	policy.AllowedPorts = nil
+	policy.AllowAllPorts = true
 
 	srv := NewProxyServer(ProxyServerConfig{
 		Policy:  policy,

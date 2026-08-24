@@ -108,6 +108,7 @@ func TestAllowPrivateIPsOverride(t *testing.T) {
 func TestCustomBlockedCIDR(t *testing.T) {
 	policy := &SecurityPolicy{
 		AllowPrivateIPs: true, // Allow private generally
+		AllowAllPorts:   true,
 		CustomBlocked: []netip.Prefix{
 			netip.MustParsePrefix("10.50.0.0/16"),
 		},
@@ -122,6 +123,7 @@ func TestCustomBlockedCIDR(t *testing.T) {
 
 	strictPolicy := &SecurityPolicy{
 		AllowPrivateIPs: false,
+		AllowAllPorts:   true,
 		CustomBlocked: []netip.Prefix{
 			netip.MustParsePrefix("1.2.3.0/24"),
 		},
@@ -139,6 +141,7 @@ func TestCustomBlockedCIDR(t *testing.T) {
 func TestZeroTOCTOUDirectDialAddress(t *testing.T) {
 	policy := &SecurityPolicy{
 		AllowPrivateIPs: true,
+		AllowAllPorts:   true,
 	}
 
 	res, err := policy.ValidateAndResolveTarget(context.Background(), "127.0.0.1:443")
@@ -158,6 +161,7 @@ func TestZeroTOCTOUDirectDialAddress(t *testing.T) {
 func TestDefaultPortResolution(t *testing.T) {
 	policy := &SecurityPolicy{
 		AllowPrivateIPs: true,
+		AllowAllPorts:   true,
 	}
 
 	res, err := policy.ValidateAndResolveTarget(context.Background(), "127.0.0.1")

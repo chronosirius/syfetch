@@ -240,6 +240,7 @@ func TestProxyServerConcurrencyEnforcementHTTP(t *testing.T) {
 		Tracker: tracker,
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
+			AllowAllPorts:   true,
 		},
 	})
 	ts := httptest.NewServer(srv)
@@ -402,6 +403,7 @@ func TestGracefulShutdownActiveWebSocketDrain(t *testing.T) {
 	srv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
+			AllowAllPorts:   true,
 		},
 		Tracker: tracker,
 	})
@@ -501,6 +503,7 @@ func TestGracefulShutdownActiveRawStreamDrain(t *testing.T) {
 	srv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
+			AllowAllPorts:   true,
 		},
 		Tracker: tracker,
 	})
@@ -807,4 +810,3 @@ func TestBufferPoolAcquireReleaseBounds(t *testing.T) {
 	}
 	releaseBuffer(bufPtr)
 }
-
