@@ -1,73 +1,28 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import * as net from 'net';
-import { WebSocketServer, WebSocket as WsWebSocket } from 'ws';
 import {
   syfetch,
   TlsClientSession,
   ensureWasmInitialized,
+  clearProxyValidationCache,
   SyfetchCertValidationError,
   SyfetchTlsError,
   SyfetchError,
 } from '../src/index.js';
+import { createMockProxyServer, type MockProxyInstance } from './mock_proxy_helper.js';
 
 describe('Adversarial Challenge: X.509 Certificate Validation & TLS Engine Resilience', () => {
-  let wsServer: WebSocketServer;
-  let wsPort: number;
+  let mockProxy: MockProxyInstance;
 
   beforeEach(async () => {
+    clearProxyValidationCache();
     await ensureWasmInitialized();
-
-    // Setup local blind WebSocket proxy relay for testing against remote endpoints
-    wsServer = new WebSocketServer({ port: 0 });
-    await new Promise<void>((resolve) => wsServer.on('listening', resolve));
-    wsPort = (wsServer.address() as any).port;
-
-    wsServer.on('connection', (ws, req) => {
-      const url = new URL(req.url || '', `http://${req.headers.host}`);
-      const target = url.searchParams.get('target');
-      if (!target) {
-        ws.close();
-        return;
-      }
-
-      const [host, portStr] = target.split(':');
-      const port = parseInt(portStr || '443', 10);
-
-      const earlyMsgs: Buffer[] = [];
-      let tcpConnected = false;
-
-      const tcpSocket = net.connect(port, host, () => {
-        tcpConnected = true;
-        for (const m of earlyMsgs) {
-          tcpSocket.write(m);
-        }
-        earlyMsgs.length = 0;
-      });
-
-      ws.on('message', (msg: any) => {
-        const buf = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
-        if (tcpConnected) {
-          tcpSocket.write(buf);
-        } else {
-          earlyMsgs.push(buf);
-        }
-      });
-
-      tcpSocket.on('data', (chunk: Buffer) => {
-        if (ws.readyState === WsWebSocket.OPEN) {
-          ws.send(chunk);
-        }
-      });
-
-      tcpSocket.on('error', () => ws.close());
-      tcpSocket.on('close', () => ws.close());
-      ws.on('close', () => tcpSocket.destroy());
-    });
+    mockProxy = await createMockProxyServer();
   });
 
   afterEach(async () => {
-    if (wsServer) {
-      await new Promise<void>((resolve) => wsServer.close(() => resolve()));
+    clearProxyValidationCache();
+    if (mockProxy) {
+      await mockProxy.close();
     }
   });
 
@@ -76,7 +31,7 @@ describe('Adversarial Challenge: X.509 Certificate Validation & TLS Engine Resil
     expectedErrorType: typeof SyfetchError = SyfetchCertValidationError,
     maxAttempts = 3
   ): Promise<{ error: Error; name: string; message: string }> {
-    const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+    const proxyUrl = mockProxy.url;
     let lastErr: any = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -155,7 +110,7 @@ describe('Adversarial Challenge: X.509 Certificate Validation & TLS Engine Resil
 
   describe('2. Valid Live TLS 1.3 / 1.2 Handshakes & Data Integrity', () => {
     it('successfully completes TLS 1.3 handshake with Cloudflare (cloudflare.com)', async () => {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       const res = await syfetch('https://cloudflare.com/cdn-cgi/trace', {
         proxy: proxyUrl,
         timeout: 15000,
@@ -171,7 +126,7 @@ describe('Adversarial Challenge: X.509 Certificate Validation & TLS Engine Resil
     }, 25000);
 
     it('successfully completes TLS handshake with GitHub (api.github.com)', async () => {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       const res = await syfetch('https://api.github.com/zen', {
         headers: { 'User-Agent': 'syfetch-challenger/1.0' },
         proxy: proxyUrl,
