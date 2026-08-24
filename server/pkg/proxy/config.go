@@ -78,10 +78,20 @@ type PrivacyConfig struct {
 	TLSTermination       string `toml:"tls_termination"`
 	RequireConsent       bool   `toml:"require_consent"`
 	ConsentCheckmarkText string `toml:"consent_text"`
+	SourceCodeURL        string `toml:"source_code_url"`
+	BinarySHA256         string `toml:"binary_sha256"`
 }
 
 // ToPrivacyInfo converts PrivacyConfig to PrivacyInfo used by ProxyServer.
 func (p PrivacyConfig) ToPrivacyInfo() PrivacyInfo {
+	src := p.SourceCodeURL
+	if src == "" {
+		src = "https://github.com/chronosirius/syfetch"
+	}
+	binHash := p.BinarySHA256
+	if binHash == "" {
+		binHash = ComputeBinarySHA256()
+	}
 	return PrivacyInfo{
 		Type:                     "blind-proxy",
 		Description:              p.Description,
@@ -90,6 +100,10 @@ func (p PrivacyConfig) ToPrivacyInfo() PrivacyInfo {
 		TLSTermination:           p.TLSTermination,
 		RequiresConsentCheckmark: p.RequireConsent,
 		ConsentCheckmarkText:     p.ConsentCheckmarkText,
+		BinarySHA256:             binHash,
+		BinarySha256:             binHash,
+		SourceCodeURL:            src,
+		SourceCodeUrl:            src,
 	}
 }
 
@@ -139,6 +153,7 @@ func DefaultConfig() Config {
 			TLSTermination:       "client",
 			RequireConsent:       true,
 			ConsentCheckmarkText: "I understand that traffic through this blind proxy is end-to-end encrypted directly on my device and the proxy operator has zero visibility into my credentials or data.",
+			SourceCodeURL:        "https://github.com/chronosirius/syfetch",
 		},
 	}
 }

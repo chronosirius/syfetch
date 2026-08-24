@@ -1,16 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import * as net from 'net';
-import { WebSocketServer, WebSocket as WsWebSocket } from 'ws';
 import {
   syfetch,
   TlsClientSession,
   ensureWasmInitialized,
+  clearProxyValidationCache,
   SyfetchCertValidationError,
   SyfetchTlsError,
 } from '../src/index.js';
+import { createMockProxyServer, type MockProxyInstance } from './mock_proxy_helper.js';
 
 describe('Rustls WASM TLS Engine & X.509 Certificate Validation', () => {
   beforeEach(async () => {
+    clearProxyValidationCache();
     await ensureWasmInitialized();
   });
 
@@ -40,64 +41,18 @@ describe('Rustls WASM TLS Engine & X.509 Certificate Validation', () => {
   });
 
   describe('Strict Rejection of Untrusted Certificates via Local Proxy Relay', () => {
-    let wsServer: WebSocketServer;
-    let wsPort: number;
+    let mockProxy: MockProxyInstance;
 
     beforeEach(async () => {
-      // Blind WebSocket Relay Server that buffers early client messages until TCP connects
-      wsServer = new WebSocketServer({ port: 0 });
-      await new Promise<void>((resolve) => wsServer.on('listening', resolve));
-      wsPort = (wsServer.address() as any).port;
-
-      wsServer.on('connection', (ws, req) => {
-        const url = new URL(req.url || '', `http://${req.headers.host}`);
-        const target = url.searchParams.get('target');
-        if (!target) {
-          ws.close();
-          return;
-        }
-
-        const [host, portStr] = target.split(':');
-        const port = parseInt(portStr || '443', 10);
-
-        const earlyMsgs: Buffer[] = [];
-        let tcpConnected = false;
-
-        const tcpSocket = net.connect(port, host, () => {
-          tcpConnected = true;
-          for (const m of earlyMsgs) {
-            tcpSocket.write(m);
-          }
-          earlyMsgs.length = 0;
-        });
-
-        ws.on('message', (msg: any) => {
-          const buf = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
-          if (tcpConnected) {
-            tcpSocket.write(buf);
-          } else {
-            earlyMsgs.push(buf);
-          }
-        });
-
-        tcpSocket.on('data', (chunk: Buffer) => {
-          if (ws.readyState === WsWebSocket.OPEN) {
-            ws.send(chunk);
-          }
-        });
-
-        tcpSocket.on('error', () => ws.close());
-        tcpSocket.on('close', () => ws.close());
-        ws.on('close', () => tcpSocket.destroy());
-      });
+      mockProxy = await createMockProxyServer();
     });
 
     afterEach(async () => {
-      await new Promise<void>((resolve) => wsServer.close(() => resolve()));
+      await mockProxy.close();
     });
 
     async function assertCertRejected(targetUrl: string, errorRegex: RegExp, maxAttempts = 2): Promise<void> {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       let lastErr: any = null;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -136,7 +91,7 @@ describe('Rustls WASM TLS Engine & X.509 Certificate Validation', () => {
     }, 35000);
 
     it('successfully connects to a valid HTTPS endpoint and completes TLS 1.3 handshake', async () => {
-      const proxyUrl = `ws://127.0.0.1:${wsPort}/ws`;
+      const proxyUrl = mockProxy.url;
       const res = await syfetch('https://cloudflare.com/cdn-cgi/trace', {
         proxy: proxyUrl,
         timeout: 15000,

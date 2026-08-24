@@ -17,6 +17,12 @@ export { SyHeaders } from './headers.js';
 export { SyRequest, type SyRequestInit } from './request.js';
 export { SyResponse, type SyResponseInit } from './response.js';
 export { BlindSocketTunnel, type BlindSocketTunnelOptions } from './tunnel.js';
+export {
+  validateProxyPrivacy,
+  clearProxyValidationCache,
+  getProxyPrivacyUrl,
+  type ProxyPrivacyMetadata,
+} from './privacy.js';
 export { TlsRunner, type TlsRunnerOptions } from './tls.js';
 export { ChunkBufferReader, parseHttpResponseHeaders, serializeHttpRequest } from './http.js';
 export {
