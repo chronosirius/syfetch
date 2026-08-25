@@ -349,7 +349,7 @@ func TestChallenger_HalfClose_Concurrent_50Streams(t *testing.T) {
 		go func(streamIdx int) {
 			defer wg.Done()
 
-			dataLen := (64 + (streamIdx%192)) * 1024 // 64KB to 256KB
+			dataLen := (64 + (streamIdx % 192)) * 1024 // 64KB to 256KB
 			sendData := make([]byte, dataLen)
 			respData := make([]byte, dataLen)
 			_, _ = rand.Read(sendData)
@@ -470,6 +470,7 @@ func TestChallenger_RawStream_E2E_HalfClose_ThroughProxyServer(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
+			AllowAllPorts:   true,
 		},
 		Tracker: NewConnectionTracker(100, 10),
 	})
@@ -544,6 +545,7 @@ func TestChallenger_CONNECT_E2E_HalfClose_ThroughProxyServer(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
+			AllowAllPorts:   true,
 		},
 		Tracker: NewConnectionTracker(100, 10),
 	})
@@ -752,6 +754,7 @@ func TestChallenger_WebSocket_HighThroughput_WithControlFrames(t *testing.T) {
 	proxySrv := NewProxyServer(ProxyServerConfig{
 		Policy: &SecurityPolicy{
 			AllowPrivateIPs: true,
+			AllowAllPorts:   true,
 		},
 		Tracker: NewConnectionTracker(100, 10),
 	})

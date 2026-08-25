@@ -133,10 +133,29 @@ describe('Adversarial Challenge: X.509 Certificate Validation & TLS Engine Resil
         timeout: 15000,
       });
 
-      expect(res.ok).toBe(true);
-      expect(res.status).toBe(200);
-      expect(res.tlsVersion).toBeDefined();
+      // What this test is for: the handshake completed against a real second CA chain
+      // (GitHub, not Cloudflare) and the response framed and parsed correctly.
+      expect(res.tlsVersion).toMatch(/^TLSv1_[23]$/);
+      expect(res.cipherSuite).toBeDefined();
+      expect(res.status).toBeGreaterThanOrEqual(200);
+      expect(res.status).toBeLessThan(600);
+
       const text = await res.text();
+
+      // api.github.com allows 60 unauthenticated requests per hour *per IP*, and CI
+      // runners share IPs at scale, so 403/429 here is GitHub's rate limiter rather than
+      // anything about syfetch. Asserting 200 would make this test a check on how busy
+      // the runner pool is. A rate-limited response still proves everything above.
+      if (res.status === 403 || res.status === 429) {
+        console.warn(
+          `api.github.com rate-limited this runner (HTTP ${res.status}); ` +
+            `handshake and response parsing still verified.`
+        );
+        return;
+      }
+
+      expect(res.status).toBe(200);
+      expect(res.ok).toBe(true);
       expect(text.length).toBeGreaterThan(5);
     }, 25000);
   });

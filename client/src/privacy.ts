@@ -15,6 +15,18 @@ export interface ProxyPrivacyMetadata {
 const proxyValidationCache = new Map<string, Promise<ProxyPrivacyMetadata>>();
 
 /**
+ * The platform fetch, pinned at module load.
+ *
+ * The /privacy check is syfetch's own control plane and must never travel through
+ * syfetch. Reading `globalThis.fetch` at call time would, after `patchGlobalFetch()`,
+ * dispatch this request back into `syfetch()`, which would verify the same proxy again
+ * and recurse until the stack is exhausted. Capturing the reference here binds it before
+ * any patching can happen, because this module is imported before a caller can patch.
+ */
+const nativeFetch: typeof globalThis.fetch | null =
+  typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
+
+/**
  * Clears the cached proxy privacy validation promises. Useful in test suites.
  */
 export function clearProxyValidationCache(): void {
@@ -61,7 +73,7 @@ export async function validateProxyPrivacy(proxyUrl: string): Promise<ProxyPriva
 
   const promise = (async (): Promise<ProxyPrivacyMetadata> => {
     try {
-      const fetchFn = typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
+      const fetchFn = nativeFetch;
       if (!fetchFn) {
         throw new ProxyConnectionError(
           'Global fetch API is unavailable in this environment to verify proxy transparency metadata.'

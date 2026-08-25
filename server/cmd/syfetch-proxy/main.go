@@ -125,6 +125,10 @@ func main() {
 	}
 	tracker := cfg.BuildConnectionTracker()
 	privacyInfo := cfg.Privacy.ToPrivacyInfo()
+	trustedProxies, err := cfg.BuildTrustedProxies()
+	if err != nil {
+		log.Fatalf("[syfetch] Trusted proxy configuration error: %v", err)
+	}
 
 	srv := proxy.NewProxyServer(proxy.ProxyServerConfig{
 		Policy:                secPolicy,
@@ -138,17 +142,25 @@ func main() {
 		BufferSizeBytes:       cfg.WebSocket.BufferSizeBytes,
 		AllowPrivateNetwork:   cfg.Server.AllowPrivateNetwork,
 		TrustForwardedHeaders: cfg.Server.TrustForwardedHeaders,
+		TrustedProxies:        trustedProxies,
 		Privacy:               &privacyInfo,
 		Logger:                logger,
 	})
 
 	bindAddr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	httpServer := &http.Server{
-		Addr:         bindAddr,
-		Handler:      srv,
-		ReadTimeout:  0,
-		WriteTimeout: 0,
-		IdleTimeout:  cfg.IdleTimeout(),
+		Addr:    bindAddr,
+		Handler: srv,
+		// ReadTimeout and WriteTimeout stay unset: a tunnel is long-lived and any bound
+		// on the whole request would cut it off. ReadHeaderTimeout is what matters here,
+		// because it bounds the pre-tunnel phase, where a stalled peer would otherwise
+		// pin a file descriptor indefinitely (slowloris) below the layer where the rate
+		// limiter and the connection tracker apply.
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout(),
+		ReadTimeout:       0,
+		WriteTimeout:      0,
+		IdleTimeout:       cfg.IdleTimeout(),
+		MaxHeaderBytes:    64 * 1024,
 	}
 
 	// 5. Signal handling & Graceful Shutdown

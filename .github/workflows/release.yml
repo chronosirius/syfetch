@@ -83,7 +83,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        run: cargo install wasm-pack --version 0.13.1 --locked
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -95,7 +95,7 @@ jobs:
 
       - name: Install Client Dependencies
         working-directory: client
-        run: npm ci || npm install
+        run: npm ci
 
       - name: Build WASM TLS Engine
         working-directory: client

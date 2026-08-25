@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +79,9 @@ type ProxyServer struct {
 	Privacy               PrivacyInfo
 	AllowPrivateNetwork   bool
 	TrustForwardedHeaders bool
+	// TrustedProxies restricts which peers may set forwarded headers. When nil and
+	// TrustForwardedHeaders is set, the legacy trust-everyone behaviour applies.
+	TrustedProxies []netip.Prefix
 }
 
 // ProxyServerConfig provides configuration options for ProxyServer.
@@ -92,6 +97,7 @@ type ProxyServerConfig struct {
 	BufferSizeBytes       int
 	AllowPrivateNetwork   bool
 	TrustForwardedHeaders bool
+	TrustedProxies        []netip.Prefix
 	Privacy               *PrivacyInfo
 	Logger                *log.Logger
 }
@@ -169,6 +175,7 @@ func NewProxyServer(cfg ProxyServerConfig) *ProxyServer {
 		Privacy:               *privacy,
 		AllowPrivateNetwork:   cfg.AllowPrivateNetwork,
 		TrustForwardedHeaders: cfg.TrustForwardedHeaders,
+		TrustedProxies:        cfg.TrustedProxies,
 	}
 
 	srv.Upgrader = websocket.Upgrader{
@@ -190,7 +197,7 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := ExtractClientIP(r, s.TrustForwardedHeaders)
+	clientIP := s.clientIP(r)
 
 	// 2. Rate Limiting Check
 	if s.RateLimiter != nil {
@@ -289,6 +296,21 @@ func (s *ProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// clientIP resolves the address used for rate limiting and per-IP connection caps,
+// honouring forwarded headers only from a trusted peer.
+func (s *ProxyServer) clientIP(r *http.Request) string {
+	if !s.TrustForwardedHeaders {
+		return ExtractClientIPTrusted(r, nil)
+	}
+	trusted := s.TrustedProxies
+	if trusted == nil {
+		// No list configured: preserve the historical trust-everyone behaviour rather
+		// than silently changing the identity of clients on an existing deployment.
+		trusted = TrustAllProxies
+	}
+	return ExtractClientIPTrusted(r, trusted)
+}
+
 // setFullCORSHeaders sets fallback CORS headers if no OriginValidator is set.
 func (s *ProxyServer) setFullCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	origin := r.Header.Get("Origin")
@@ -338,12 +360,22 @@ func (s *ProxyServer) handleWebSocket(w http.ResponseWriter, r *http.Request, cl
 		return
 	}
 
+	// Reject anything that is not a well-formed upgrade before spending an outbound
+	// socket on it. Dialling first would make the relay an unauthenticated
+	// outbound-connection primitive and a port-scan oracle for callers that never
+	// intend to complete the handshake.
+	if !websocket.IsWebSocketUpgrade(r) {
+		s.Logger.Printf("[WS REJECT] Not a WebSocket upgrade request")
+		http.Error(w, "Expected a WebSocket upgrade request", http.StatusBadRequest)
+		return
+	}
+
 	// Dial the pre-resolved IP directly (ZERO second DNS lookup, eliminating TOCTOU)
 	dialer := net.Dialer{Timeout: s.DialTimeout}
 	upstreamConn, err := dialer.DialContext(r.Context(), "tcp", resolvedTarget.DialAddress)
 	if err != nil {
 		s.Logger.Printf("[WS ERROR] Failed to connect to upstream %s (%s): %v", resolvedTarget.OriginalHost, resolvedTarget.DialAddress, err)
-		http.Error(w, "Failed to connect to upstream: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "Failed to connect to upstream", http.StatusBadGateway)
 		return
 	}
 	defer upstreamConn.Close()
@@ -478,7 +510,7 @@ func (s *ProxyServer) handleRawStream(w http.ResponseWriter, r *http.Request, cl
 		return
 	}
 
-	clientConn, _, err := hijacker.Hijack()
+	clientConn, buffered, err := hijacker.Hijack()
 	if err != nil {
 		s.Logger.Printf("[RAW ERROR] Failed to hijack connection: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -500,6 +532,13 @@ func (s *ProxyServer) handleRawStream(w http.ResponseWriter, r *http.Request, cl
 
 	// Send HTTP 200 OK Connection Established
 	_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+
+	// Forward anything the client pipelined behind its request headers. A client that
+	// writes its request and its first TLS record in one segment leaves those bytes in
+	// the hijacked reader's buffer, and dropping them desynchronises the tunnel.
+	if err := flushBufferedClientBytes(buffered, upstreamConn, s.Logger, "RAW"); err != nil {
+		return
+	}
 
 	s.Logger.Printf("[RAW OPEN] Blind tunnel established to %s (%s) [Client: %s]", resolvedTarget.OriginalHost, resolvedTarget.DialAddress, clientIP)
 	start := time.Now()
@@ -535,7 +574,7 @@ func (s *ProxyServer) handleHTTPConnect(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	clientConn, _, err := hijacker.Hijack()
+	clientConn, buffered, err := hijacker.Hijack()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -556,6 +595,10 @@ func (s *ProxyServer) handleHTTPConnect(w http.ResponseWriter, r *http.Request, 
 
 	_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 
+	if err := flushBufferedClientBytes(buffered, upstreamConn, s.Logger, "CONNECT"); err != nil {
+		return
+	}
+
 	s.Logger.Printf("[CONNECT OPEN] Blind tunnel established to %s (%s) [Client: %s]", resolvedTarget.OriginalHost, resolvedTarget.DialAddress, clientIP)
 	start := time.Now()
 
@@ -564,6 +607,29 @@ func (s *ProxyServer) handleHTTPConnect(w http.ResponseWriter, r *http.Request, 
 	duration := time.Since(start)
 	s.Logger.Printf("[CONNECT CLOSE] Target: %s (%s) | Upload: %d B | Download: %d B | Duration: %v",
 		resolvedTarget.OriginalHost, resolvedTarget.DialAddress, clientToTargetBytes, targetToClientBytes, duration)
+}
+
+// flushBufferedClientBytes drains any payload the HTTP server had already read into the
+// hijacked connection's buffer and writes it upstream before the relay loop starts.
+func flushBufferedClientBytes(buffered *bufio.ReadWriter, upstream net.Conn, logger *log.Logger, tag string) error {
+	if buffered == nil {
+		return nil
+	}
+	n := buffered.Reader.Buffered()
+	if n <= 0 {
+		return nil
+	}
+	pending, err := buffered.Reader.Peek(n)
+	if err != nil {
+		logger.Printf("[%s ERROR] Failed to read pipelined client bytes: %v", tag, err)
+		return err
+	}
+	if _, err := upstream.Write(pending); err != nil {
+		logger.Printf("[%s ERROR] Failed to forward pipelined client bytes: %v", tag, err)
+		return err
+	}
+	_, _ = buffered.Reader.Discard(n)
+	return nil
 }
 
 // closeWriter is an interface for connections supporting half-close (e.g. *net.TCPConn).
@@ -580,6 +646,21 @@ func relayDuplex(c1, c2 net.Conn, idleTimeout, writeWait time.Duration) (int64, 
 	defer c1.Close()
 	defer c2.Close()
 
+	// teardown ends both directions at once. It is used for genuine failures, never for
+	// a graceful half-close.
+	//
+	// Waking the peer by expiring its read deadline is not reliable: the peer re-arms its
+	// own deadline to now+idleTimeout at the top of every iteration, so a poke that lands
+	// between iterations is simply overwritten and the peer then blocks for the full idle
+	// timeout. Closing cannot be undone that way.
+	var teardownOnce sync.Once
+	teardown := func() {
+		teardownOnce.Do(func() {
+			_ = c1.Close()
+			_ = c2.Close()
+		})
+	}
+
 	pipe := func(src, dst net.Conn, bytesWritten *int64) {
 		defer wg.Done()
 
@@ -595,13 +676,18 @@ func relayDuplex(c1, c2 net.Conn, idleTimeout, writeWait time.Duration) (int64, 
 				nw, writeErr := dst.Write(buf[:n])
 				*bytesWritten += int64(nw)
 				if writeErr != nil {
-					_ = src.SetReadDeadline(time.Now())
+					// The destination is unusable, so the opposite direction cannot make
+					// progress either.
+					teardown()
 					break
 				}
 			}
 			if readErr != nil {
+				// io.EOF is a graceful half-close: signal it downstream with CloseWrite
+				// below and let the other direction keep draining. Anything else means
+				// this socket is broken, so end both directions.
 				if readErr != io.EOF {
-					_ = dst.SetReadDeadline(time.Now())
+					teardown()
 				}
 				break
 			}

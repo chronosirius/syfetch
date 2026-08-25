@@ -169,6 +169,29 @@ export class TlsRunner {
     return this.session !== null && this.session.handshake_done();
   }
 
+  /**
+   * Whether the engine can report a clean end of stream at all.
+   *
+   * The WASM engine gained `received_close_notify()` after the currently embedded
+   * binary was built, so a stale `wasm-binary.ts` will not expose it. Callers must
+   * check this before relying on {@link receivedCleanEof}: treating "cannot tell" as
+   * "not clean" would break every request against a stale engine, and treating it as
+   * "clean" would silently reinstate the truncation gap.
+   */
+  get cleanEofSupported(): boolean {
+    return typeof (this.session as any)?.received_close_notify === 'function';
+  }
+
+  /**
+   * True once the peer sent a TLS close_notify alert, which is the only signal that
+   * distinguishes a complete stream from one a relay truncated. Bodies delimited solely
+   * by end-of-stream are only trustworthy when this is set.
+   */
+  get receivedCleanEof(): boolean {
+    const fn = (this.session as any)?.received_close_notify;
+    return typeof fn === 'function' ? Boolean(fn.call(this.session)) : false;
+  }
+
   get negotiatedAlpn(): string | undefined {
     return this.session?.negotiated_alpn();
   }

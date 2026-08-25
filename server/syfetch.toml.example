@@ -35,8 +35,22 @@ shutdown_grace_period_sec = 5
 # Useful when public web applications connect to localhost or private network proxy instances.
 allow_private_network = false
 
-# Whether to trust X-Forwarded-For and X-Real-IP headers when identifying client IP for rate limiting.
+# Whether to trust Forwarded (RFC 7239), X-Forwarded-For and X-Real-IP headers when
+# identifying the client IP for rate limiting and per-IP connection caps.
 trust_forwarded_headers = false
+
+# Which immediate peers may set those headers. Only consulted when the flag above is on.
+# Empty means loopback plus the RFC 1918 / RFC 4193 private ranges, which is right when a
+# reverse proxy runs on the same host or inside the same private network.
+# WARNING: setting this to ["0.0.0.0/0", "::/0"] trusts the headers from anyone, which on
+# a directly reachable server lets a client mint a fresh identity per request and evade
+# both the rate limiter and the per-IP connection cap entirely.
+trusted_proxy_cidrs = []
+
+# How long a peer may take to send a complete request header block. This bounds the
+# pre-tunnel phase; without it a peer that dribbles headers pins a file descriptor
+# indefinitely (slowloris), below the layer where rate limiting and connection caps apply.
+read_header_timeout_sec = 10
 
 [security]
 # Allow connections to private, loopback, or cloud metadata IP ranges.
@@ -45,6 +59,7 @@ allow_private_ips = false
 
 # List of allowed upstream TCP destination ports.
 # Restricts clients from proxying to arbitrary internal services (e.g. SSH 22, SMTP 25, Redis 6379).
+# An empty list denies every port. To permit all ports, set allow_all_ports = true below.
 allowed_ports = [80, 443, 8080, 8443]
 
 # Whether to allow any destination port (overrides allowed_ports if set to true).
