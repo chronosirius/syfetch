@@ -646,6 +646,21 @@ func relayDuplex(c1, c2 net.Conn, idleTimeout, writeWait time.Duration) (int64, 
 	defer c1.Close()
 	defer c2.Close()
 
+	// teardown ends both directions at once. It is used for genuine failures, never for
+	// a graceful half-close.
+	//
+	// Waking the peer by expiring its read deadline is not reliable: the peer re-arms its
+	// own deadline to now+idleTimeout at the top of every iteration, so a poke that lands
+	// between iterations is simply overwritten and the peer then blocks for the full idle
+	// timeout. Closing cannot be undone that way.
+	var teardownOnce sync.Once
+	teardown := func() {
+		teardownOnce.Do(func() {
+			_ = c1.Close()
+			_ = c2.Close()
+		})
+	}
+
 	pipe := func(src, dst net.Conn, bytesWritten *int64) {
 		defer wg.Done()
 
@@ -662,15 +677,17 @@ func relayDuplex(c1, c2 net.Conn, idleTimeout, writeWait time.Duration) (int64, 
 				*bytesWritten += int64(nw)
 				if writeErr != nil {
 					// The destination is unusable, so the opposite direction cannot make
-					// progress either. Expire its read deadline to wake the peer
-					// goroutine now rather than after the full idle timeout.
-					_ = dst.SetReadDeadline(time.Now())
+					// progress either.
+					teardown()
 					break
 				}
 			}
 			if readErr != nil {
+				// io.EOF is a graceful half-close: signal it downstream with CloseWrite
+				// below and let the other direction keep draining. Anything else means
+				// this socket is broken, so end both directions.
 				if readErr != io.EOF {
-					_ = dst.SetReadDeadline(time.Now())
+					teardown()
 				}
 				break
 			}

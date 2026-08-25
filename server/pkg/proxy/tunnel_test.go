@@ -452,18 +452,41 @@ func TestHealthEndpoint(t *testing.T) {
 }
 
 func TestProxyServerAuthEnforcement(t *testing.T) {
+	// A local upstream, so this test exercises authentication rather than the
+	// availability of a third-party host. Dialling a real internet address here made the
+	// test depend on DNS and on a 10s dial timeout, for no gain: authentication is
+	// enforced before the target is ever resolved.
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	go func() {
+		for {
+			c, err := upstream.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	target := upstream.Addr().String()
+
 	srv := NewProxyServer(ProxyServerConfig{
 		AuthPolicy: AuthPolicy{
 			Enabled:       true,
 			AllowedTokens: []string{"test-token-123"},
 		},
+		Policy: &SecurityPolicy{AllowPrivateIPs: true, AllowAllPorts: true},
 	})
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
+	client := &http.Client{Timeout: 10 * time.Second}
+
 	// 1. Missing auth -> 401
-	req, _ := http.NewRequest("GET", ts.URL+"/ws?target=example.com:443", nil)
-	resp, err := http.DefaultClient.Do(req)
+	req, _ := http.NewRequest("GET", ts.URL+"/ws?target="+target, nil)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -472,10 +495,10 @@ func TestProxyServerAuthEnforcement(t *testing.T) {
 		t.Fatalf("expected 401 Unauthorized, got %d", resp.StatusCode)
 	}
 
-	// 2. Valid Bearer auth -> passes auth check (fails upstream dial as expected)
-	req2, _ := http.NewRequest("GET", ts.URL+"/raw?target=example.com:443", nil)
+	// 2. Valid Bearer auth -> passes the auth check
+	req2, _ := http.NewRequest("GET", ts.URL+"/raw?target="+target, nil)
 	req2.Header.Set("Authorization", "Bearer test-token-123")
-	resp2, err := http.DefaultClient.Do(req2)
+	resp2, err := client.Do(req2)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
